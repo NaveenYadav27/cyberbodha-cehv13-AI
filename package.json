@@ -6,8 +6,10 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc -b && vite build",
+    "build:student": "tsc -b && vite build --config vite.student.config.ts",
     "build:standalone": "tsc -b && vite build --config vite.standalone.config.ts",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "preview:student": "vite preview --outDir dist-student"
   },
   "dependencies": {
     "lucide-react": "^0.511.0",

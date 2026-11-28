@@ -19,6 +19,7 @@ import {
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { OFFICIAL_SYLLABUS_PENDING_NOTE, SUPPLEMENTARY_CURRICULUM_NODES } from '../data/curriculum';
+import { IS_PUBLIC_STUDENT_BUILD } from '../config/appMode';
 
 const JOURNEY_STEPS = [
   { label: 'Mission Control', route: 'home' as const },
@@ -138,9 +139,11 @@ export const MissionControlView: React.FC = () => {
               </div>
             </div>
           </div>
-          <button type="button" className="cb-btn cb-btn-sm" onClick={() => navigate('mindmap')}>
-            Import Official TOC
-          </button>
+          {!IS_PUBLIC_STUDENT_BUILD && (
+            <button type="button" className="cb-btn cb-btn-sm" onClick={() => navigate('mindmap')}>
+              Import Official TOC
+            </button>
+          )}
         </div>
       )}
 

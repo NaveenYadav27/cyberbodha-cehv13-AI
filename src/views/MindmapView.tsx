@@ -20,6 +20,7 @@ import {
   parseOfficialSyllabusImport,
 } from '../data/curriculum';
 import { CurriculumNode, TopicStatus } from '../types/app';
+import { IS_PUBLIC_STUDENT_BUILD } from '../config/appMode';
 
 const STATUS_META: Record<TopicStatus, { label: string; bg: string; border: string; badge: string }> = {
   not_started: { label: 'Not started', bg: '#ffffff', border: '#cbd5e1', badge: 'cb-badge-navy' },
@@ -173,13 +174,15 @@ export const MindmapView: React.FC = () => {
               </button>
             </div>
           )}
-          <button
-            type="button"
-            className="cb-btn cb-btn-blue cb-btn-sm"
-            onClick={() => setShowImportModal(true)}
-          >
-            <Upload size={14} /> Import Official EC-Council TOC
-          </button>
+          {!IS_PUBLIC_STUDENT_BUILD && (
+            <button
+              type="button"
+              className="cb-btn cb-btn-blue cb-btn-sm"
+              onClick={() => setShowImportModal(true)}
+            >
+              <Upload size={14} /> Import Official EC-Council TOC
+            </button>
+          )}
         </div>
       </div>
 
@@ -559,7 +562,7 @@ export const MindmapView: React.FC = () => {
       </div>
 
       {/* Official EC-Council TOC Importer Modal */}
-      {showImportModal && (
+      {!IS_PUBLIC_STUDENT_BUILD && showImportModal && (
         <div className="cb-modal-backdrop" onClick={() => setShowImportModal(false)}>
           <div className="cb-modal cb-stack" onClick={(e) => e.stopPropagation()}>
             <div className="cb-between">

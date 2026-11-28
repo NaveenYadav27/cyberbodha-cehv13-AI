@@ -27,6 +27,7 @@ import {
   PilotCompletionSummary,
 } from '../data/module01PilotData';
 import { Module01PilotState } from '../types/module01Pilot';
+import { IS_PUBLIC_STUDENT_BUILD } from '../config/appMode';
 
 export interface CompetencyItem {
   id: string;
@@ -232,8 +233,6 @@ function scoreToCompetencyStatus(score: number, hasEvidence: boolean, independen
 }
 
 const INSTRUCTOR_SESSION_KEY = 'cb_instructor_session_v1';
-const CONFIGURED_INSTRUCTOR_PIN =
-  (import.meta.env.VITE_INSTRUCTOR_PIN as string | undefined)?.trim() || 'CB-INST-2026';
 
 export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [state, setState] = useState<StudentState>(() => createInitialStudentState());
@@ -242,6 +241,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [storageEngine, setStorageEngine] = useState<'indexeddb' | 'localstorage' | 'none'>('none');
   const [mentorDrawerOpen, setMentorDrawerOpen] = useState(false);
   const [instructorModeUnlocked, setInstructorModeUnlocked] = useState<boolean>(() => {
+    if (IS_PUBLIC_STUDENT_BUILD) return false;
     try {
       return window.sessionStorage.getItem(INSTRUCTOR_SESSION_KEY) === 'unlocked';
     } catch {
@@ -251,8 +251,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [instructorModalOpen, setInstructorModalOpen] = useState(false);
   const saveTimer = useRef<number | null>(null);
 
-  // URL shortcut (?mode=instructor or ?instructor=1) ONLY opens the PIN challenge modal once on mount; never bypasses PIN.
+  // URL shortcut (?mode=instructor or ?instructor=1) ONLY opens the PIN challenge modal in classroom builds; completely disabled in public student builds.
   useEffect(() => {
+    if (IS_PUBLIC_STUDENT_BUILD) return;
     try {
       const params = new URLSearchParams(window.location.search);
       if (
@@ -273,10 +274,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (!active) return;
       setStorageEngine(engine);
       if (loaded && loaded.schemaVersion === 1) {
-        setState((prev) => ({
+        setState((prev) => {
+          const mergedNav = { ...prev.navigation, ...(loaded.navigation || {}) };
+          if (IS_PUBLIC_STUDENT_BUILD && mergedNav.lastRoute === 'm01-studio') {
+            mergedNav.lastRoute = 'm01-pilot';
+          }
+          return {
           ...prev,
           ...loaded,
-          navigation: { ...prev.navigation, ...(loaded.navigation || {}) },
+          navigation: mergedNav,
           ticket: { ...prev.ticket, ...(loaded.ticket || {}) },
           assessment: {
             ...prev.assessment,
@@ -310,7 +316,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                 },
               }
             : prev.module01Pilot,
-        }));
+        };
+        });
       }
       setHydrated(true);
     });
@@ -759,6 +766,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const navigate: AppContextValue['navigate'] = (route, opts) => {
     if (route === 'm01-studio') {
+      if (IS_PUBLIC_STUDENT_BUILD) {
+        touch((prev) => ({
+          ...prev,
+          navigation: { ...prev.navigation, lastRoute: 'm01-pilot' },
+        }));
+        return;
+      }
       let sessionOk = instructorModeUnlocked;
       try {
         sessionOk =
@@ -1067,7 +1081,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const unlockInstructorMode: AppContextValue['unlockInstructorMode'] = (pin) => {
-    if (pin.trim() !== CONFIGURED_INSTRUCTOR_PIN) {
+    if (IS_PUBLIC_STUDENT_BUILD) {
+      return { ok: false, error: 'Instructor tools are not included in this public student build.' };
+    }
+    const configuredPin =
+      (import.meta.env.VITE_INSTRUCTOR_PIN as string | undefined)?.trim() || 'CB-INST-2026';
+    if (pin.trim() !== configuredPin) {
       return { ok: false, error: 'Incorrect Instructor Session PIN. Student Mode remains active.' };
     }
     try {

@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { CheckCircle2, Download, MessageSquare, Shield } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { downloadTextFile, toCsv } from '../utils/exportHelpers';
+import { IS_PUBLIC_STUDENT_BUILD } from '../config/appMode';
 
 const RATING_FIELDS = [
   ['conceptClarity', 'Concept clarity'],
@@ -16,7 +17,7 @@ const RATING_FIELDS = [
 export const FeedbackView: React.FC = () => {
   const { state, instructorModeUnlocked, addStudentFeedback, addInstructorObservation } = useApp();
   const [mode, setMode] = useState<'student' | 'instructor'>('student');
-  const activeMode = instructorModeUnlocked ? mode : 'student';
+  const activeMode = !IS_PUBLIC_STUDENT_BUILD && instructorModeUnlocked ? mode : 'student';
   const [savedNotice, setSavedNotice] = useState<string | null>(null);
 
   const [sessionLabel, setSessionLabel] = useState('Module 02 Classroom Pilot — Session 1');
@@ -193,7 +194,7 @@ export const FeedbackView: React.FC = () => {
         <button type="button" className={`cb-tab ${activeMode === 'student' ? 'active' : ''}`} onClick={() => setMode('student')}>
           Student Session Feedback ({state.studentFeedback.length})
         </button>
-        {instructorModeUnlocked && (
+        {!IS_PUBLIC_STUDENT_BUILD && instructorModeUnlocked && (
           <button type="button" className={`cb-tab ${activeMode === 'instructor' ? 'active' : ''}`} onClick={() => setMode('instructor')}>
             <Shield size={13} /> Instructor-Only Observations ({state.instructorObservations.length})
           </button>
@@ -286,7 +287,7 @@ export const FeedbackView: React.FC = () => {
             </button>
           </div>
         </form>
-      ) : (
+      ) : !IS_PUBLIC_STUDENT_BUILD ? (
         <form className="cb-card cb-stack" onSubmit={handleInstructorSubmit}>
           <div className="cb-card-amber" style={{ fontSize: 12.5 }}>
             <strong>Instructor Pilot Capture:</strong> Record live classroom friction points, timing, and conceptual gaps for curriculum iteration.
@@ -331,7 +332,7 @@ export const FeedbackView: React.FC = () => {
             </button>
           </div>
         </form>
-      )}
+      ) : null}
 
       {/* Saved Feedback History */}
       {(state.studentFeedback.length > 0 || state.instructorObservations.length > 0) && (

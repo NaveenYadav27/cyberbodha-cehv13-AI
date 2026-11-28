@@ -27,6 +27,7 @@ import {
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { NavRoute } from '../types/app';
+import { IS_PUBLIC_STUDENT_BUILD } from '../config/appMode';
 
 interface NavDef {
   id: NavRoute;
@@ -331,26 +332,28 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
             <div style={{ fontSize: 10.5, color: 'var(--text-muted)', marginTop: 2 }}>
               Authorized fictional simulation only.
             </div>
-            <button
-              type="button"
-              onClick={() => setInstructorModalOpen(true)}
-              style={{
-                marginTop: 6,
-                background: 'none',
-                border: 'none',
-                padding: 0,
-                fontSize: 11,
-                color: 'var(--text-muted)',
-                cursor: 'pointer',
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: 4,
-                textDecoration: 'underline',
-              }}
-            >
-              {instructorModeUnlocked ? <Unlock size={11} /> : <Lock size={11} />}
-              {instructorModeUnlocked ? 'Manage Instructor Session' : 'Instructor Access'}
-            </button>
+            {!IS_PUBLIC_STUDENT_BUILD && (
+              <button
+                type="button"
+                onClick={() => setInstructorModalOpen(true)}
+                style={{
+                  marginTop: 6,
+                  background: 'none',
+                  border: 'none',
+                  padding: 0,
+                  fontSize: 11,
+                  color: 'var(--text-muted)',
+                  cursor: 'pointer',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 4,
+                  textDecoration: 'underline',
+                }}
+              >
+                {instructorModeUnlocked ? <Unlock size={11} /> : <Lock size={11} />}
+                {instructorModeUnlocked ? 'Manage Instructor Session' : 'Instructor Access'}
+              </button>
+            )}
           </div>
         </aside>
 
