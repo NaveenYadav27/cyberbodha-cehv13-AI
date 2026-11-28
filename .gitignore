@@ -5,6 +5,7 @@ node_modules/
 dist/
 dist-student/
 dist-standalone/
+.netlify/
 *.tsbuildinfo
 
 # Local environment & editor files
