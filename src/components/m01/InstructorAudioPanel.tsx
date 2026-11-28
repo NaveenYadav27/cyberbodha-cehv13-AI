@@ -14,13 +14,21 @@ import {
 import { loadAudioBlob } from '../../storage/audioStore';
 import {
   AudioAssetMetadata,
+  BilingualText,
   PilotLanguage,
   PilotLearningMode,
-  SceneAuthoringConfig,
 } from '../../types/module01Pilot';
 
+export interface ReusableSceneAudioInfo {
+  shortLabel: string;
+  explanation: BilingualText;
+  transcript: BilingualText;
+  interactionInstruction: BilingualText;
+  guidedPausePrompt: BilingualText;
+}
+
 interface Props {
-  sceneConfig: SceneAuthoringConfig;
+  sceneConfig: ReusableSceneAudioInfo;
   language: PilotLanguage;
   learningMode: PilotLearningMode;
   audioAsset?: AudioAssetMetadata;
@@ -28,7 +36,7 @@ interface Props {
   externalPlaySignal: number;
   instructorModeUnlocked: boolean;
   onChangeLanguage: (lang: PilotLanguage) => void;
-  onOpenInstructorStudio: () => void;
+  onOpenInstructorStudio?: () => void;
 }
 
 function fmtSec(sec: number): string {
@@ -128,7 +136,7 @@ export const InstructorAudioPanel: React.FC<Props> = ({
             Instructor Experience
           </strong>
         </div>
-        {instructorModeUnlocked && (
+        {instructorModeUnlocked && onOpenInstructorStudio && (
           <button
             type="button"
             className="cb-btn cb-btn-sm cb-btn-ghost"
@@ -251,7 +259,7 @@ export const InstructorAudioPanel: React.FC<Props> = ({
                 </div>
               </div>
             </div>
-            {instructorModeUnlocked && (
+            {instructorModeUnlocked && onOpenInstructorStudio && (
               <div>
                 <button
                   type="button"

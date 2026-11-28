@@ -59,6 +59,13 @@ export const MissionControlView: React.FC = () => {
         <div className="cb-row">
           <button
             type="button"
+            className="cb-btn cb-btn-blue"
+            onClick={() => navigate('m02-visual')}
+          >
+            <ShieldCheck size={15} /> M02 Visual Experience (3-Panel)
+          </button>
+          <button
+            type="button"
             className="cb-btn cb-btn-primary"
             onClick={() =>
               navigate('learn', {

@@ -1,9 +1,11 @@
 import { Module01PilotState } from './module01Pilot';
+import { Module02VisualState } from './module02Visual';
 
 export type NavRoute =
   | 'home'
   | 'm01-pilot'
   | 'm01-studio'
+  | 'm02-visual'
   | 'mindmap'
   | 'learn'
   | 'concepts'
@@ -339,5 +341,6 @@ export interface StudentState {
   studentFeedback: StudentFeedbackEntry[];
   instructorObservations: InstructorObservation[];
   module01Pilot: Module01PilotState;
+  module02Visual: Module02VisualState;
   updatedAt: string;
 }

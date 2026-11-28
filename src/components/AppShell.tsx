@@ -48,6 +48,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
     storageEngine,
     metrics,
     pilotCompletion,
+    m02VisualCompletion,
     instructorModeUnlocked,
     setInstructorModalOpen,
     lockInstructorMode,
@@ -57,8 +58,10 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [sidebarCollapsedOnPilot, setSidebarCollapsedOnPilot] = useState(true);
 
+  const isThreePanelRoute =
+    state.navigation.lastRoute === 'm01-pilot' || state.navigation.lastRoute === 'm02-visual';
   const isPilotRoute = state.navigation.lastRoute === 'm01-pilot';
-  const hideDesktopSidebar = isPilotRoute && sidebarCollapsedOnPilot;
+  const hideDesktopSidebar = isThreePanelRoute && sidebarCollapsedOnPilot;
 
   const navItems: NavDef[] = [
     {
@@ -81,6 +84,14 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
         ]
       : []),
     { id: 'home', label: 'Home / Mission Control', group: 'Core Journey', icon: Home },
+    {
+      id: 'm02-visual',
+      label: 'M02: Visual Experience',
+      group: 'Core Journey',
+      icon: ShieldCheck,
+      badge: () =>
+        m02VisualCompletion.completed ? 'Done' : `${m02VisualCompletion.overallProgressPct}%`,
+    },
     {
       id: 'mindmap',
       label: 'Module Mindmap',
@@ -200,7 +211,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
           </div>
 
           <span className="cb-pill-dark">{currentNav.label}</span>
-          {isPilotRoute && (
+          {isThreePanelRoute && (
             <button
               type="button"
               className="cb-btn cb-btn-sm cb-pilot-sidebar-toggle"
@@ -357,7 +368,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
           </div>
         </aside>
 
-        <main className={`cb-main ${isPilotRoute ? 'cb-main-wide' : ''}`}>{children}</main>
+        <main className={`cb-main ${isThreePanelRoute ? 'cb-main-wide' : ''}`}>{children}</main>
       </div>
     </div>
   );

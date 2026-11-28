@@ -27,6 +27,12 @@ import {
   PilotCompletionSummary,
 } from '../data/module01PilotData';
 import { Module01PilotState } from '../types/module01Pilot';
+import { Module02VisualState } from '../types/module02Visual';
+import {
+  computeM02VisualCompletion,
+  createInitialModule02VisualState,
+  M02VisualCompletionSummary,
+} from '../data/module02VisualData';
 import { IS_PUBLIC_STUDENT_BUILD } from '../config/appMode';
 
 export interface CompetencyItem {
@@ -163,6 +169,7 @@ export function createInitialStudentState(): StudentState {
     studentFeedback: [],
     instructorObservations: [],
     module01Pilot: createInitialModule01PilotState(),
+    module02Visual: createInitialModule02VisualState(),
     updatedAt: now,
   };
 }
@@ -174,6 +181,7 @@ interface AppContextValue {
   storageEngine: 'indexeddb' | 'localstorage' | 'none';
   metrics: DerivedMetrics;
   pilotCompletion: PilotCompletionSummary;
+  m02VisualCompletion: M02VisualCompletionSummary;
   instructorModeUnlocked: boolean;
   instructorModalOpen: boolean;
   setInstructorModalOpen: (open: boolean) => void;
@@ -183,6 +191,7 @@ interface AppContextValue {
   setMentorDrawerOpen: (open: boolean) => void;
   navigate: (route: NavRoute, opts?: { topicId?: string; stage?: LearningStage; conceptId?: string; labId?: string }) => void;
   updateModule01Pilot: (updater: (prev: Module01PilotState) => Module01PilotState) => void;
+  updateModule02Visual: (updater: (prev: Module02VisualState) => Module02VisualState) => void;
   updateStudentIdentity: (patch: Partial<StudentState['studentIdentity']>) => void;
   visitTopicStage: (topicId: string, stage: LearningStage) => void;
   markTopicCheckpoint: (topicId: string, type: 'perform' | 'troubleshoot' | 'prove', value?: string) => void;
@@ -316,6 +325,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                 },
               }
             : prev.module01Pilot,
+          module02Visual: loaded.module02Visual
+            ? { ...prev.module02Visual, ...loaded.module02Visual }
+            : prev.module02Visual,
         };
         });
       }
@@ -1070,11 +1082,31 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     [state.module01Pilot]
   );
 
+  const m02VisualCompletion = useMemo<M02VisualCompletionSummary>(
+    () =>
+      computeM02VisualCompletion(
+        state.module02Visual,
+        state.labProgress['lab-01']?.completedSteps?.length || 0,
+        state.evidence.length
+      ),
+    [state.module02Visual, state.labProgress, state.evidence.length]
+  );
+
   const updateModule01Pilot: AppContextValue['updateModule01Pilot'] = (updater) => {
     touch((prev) => ({
       ...prev,
       module01Pilot: {
         ...updater(prev.module01Pilot),
+        lastUpdatedAt: new Date().toISOString(),
+      },
+    }));
+  };
+
+  const updateModule02Visual: AppContextValue['updateModule02Visual'] = (updater) => {
+    touch((prev) => ({
+      ...prev,
+      module02Visual: {
+        ...updater(prev.module02Visual),
         lastUpdatedAt: new Date().toISOString(),
       },
     }));
@@ -1129,9 +1161,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         return { ok: false, error: 'Invalid CyberBodha student data file (missing schemaVersion: 1).' };
       }
       const initial = createInitialStudentState();
+      const mergedNav = { ...initial.navigation, ...(parsed.navigation || {}) };
+      if (IS_PUBLIC_STUDENT_BUILD && mergedNav.lastRoute === 'm01-studio') {
+        mergedNav.lastRoute = 'm01-pilot';
+      }
       setState({
         ...initial,
         ...parsed,
+        navigation: mergedNav,
         module01Pilot: parsed.module01Pilot
           ? {
               ...initial.module01Pilot,
@@ -1154,6 +1191,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               },
             }
           : initial.module01Pilot,
+        module02Visual: parsed.module02Visual
+          ? {
+              ...initial.module02Visual,
+              ...parsed.module02Visual,
+            }
+          : initial.module02Visual,
         updatedAt: new Date().toISOString(),
       });
       return { ok: true };
@@ -1176,6 +1219,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         storageEngine,
         metrics,
         pilotCompletion,
+        m02VisualCompletion,
         instructorModeUnlocked,
         instructorModalOpen,
         setInstructorModalOpen,
@@ -1185,6 +1229,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setMentorDrawerOpen,
         navigate,
         updateModule01Pilot,
+        updateModule02Visual,
         updateStudentIdentity,
         visitTopicStage,
         markTopicCheckpoint,

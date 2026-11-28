@@ -15,6 +15,7 @@ import { PortfolioReportView } from './views/PortfolioReportView';
 import { CompetencyCareerView } from './views/CompetencyCareerView';
 import { FeedbackView } from './views/FeedbackView';
 import { Module01PilotView } from './views/Module01PilotView';
+import { Module02VisualView } from './views/Module02VisualView';
 import { InstructorStudioView } from './views/InstructorStudioView';
 import { InstructorGateModal } from './components/InstructorGateModal';
 
@@ -28,6 +29,7 @@ const ActiveRouteRenderer: React.FC = () => {
         {route === 'home' && <MissionControlView />}
         {route === 'm01-pilot' && <Module01PilotView />}
         {route === 'm01-studio' && <InstructorStudioView />}
+        {route === 'm02-visual' && <Module02VisualView />}
         {route === 'mindmap' && <MindmapView />}
         {route === 'learn' && <LearnView />}
         {route === 'concepts' && <ConceptExplorerView />}
