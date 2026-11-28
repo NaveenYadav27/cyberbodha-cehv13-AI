@@ -1177,11 +1177,15 @@ export const M02_SCENE8_QUIZ_ITEMS: M02QuizItem[] = [
 export function createInitialModule02VisualState(): Module02VisualState {
   return {
     activeSceneId: 'm02-scene-1-footprint',
+    activeSubtopicId: 'm02-sub-concepts',
+    completedSubtopicIds: [],
+    selectedOrgPreset: 'atlas-fintech',
     learningMode: 'guided',
     language: 'en',
     visitedScenes: ['m02-scene-1-footprint'],
     scene1InspectedAssets: [],
     scene3InspectedEngines: [],
+    scene3CompletedCheckpoints: [],
     scene4Classifications: {},
     troubleshooting: {},
     interviewPracticedIds: [],

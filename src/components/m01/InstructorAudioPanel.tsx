@@ -4,10 +4,12 @@ import {
   CheckCircle2,
   FileText,
   Headphones,
+  HelpCircle,
   Languages,
   Pause,
   Play,
   Sliders,
+  Sparkles,
   Upload,
   Volume2,
 } from 'lucide-react';
@@ -18,13 +20,17 @@ import {
   PilotLanguage,
   PilotLearningMode,
 } from '../../types/module01Pilot';
+import { FrameworkAdaptiveHint } from '../../types/academyFramework';
 
 export interface ReusableSceneAudioInfo {
+  contextKey?: string;
   shortLabel: string;
+  activeSubtopicLabel?: string;
   explanation: BilingualText;
   transcript: BilingualText;
   interactionInstruction: BilingualText;
   guidedPausePrompt: BilingualText;
+  adaptiveHints?: FrameworkAdaptiveHint[];
 }
 
 interface Props {
@@ -65,6 +71,12 @@ export const InstructorAudioPanel: React.FC<Props> = ({
   const [duration, setDuration] = useState(0);
   const [playbackRate, setPlaybackRate] = useState(1);
   const [showTranscript, setShowTranscript] = useState(true);
+  const [revealedHintCount, setRevealedHintCount] = useState(0);
+
+  const contextResetKey = sceneConfig.contextKey || sceneConfig.shortLabel;
+  useEffect(() => {
+    setRevealedHintCount(0);
+  }, [contextResetKey]);
 
   useEffect(() => {
     let active = true;
@@ -147,6 +159,28 @@ export const InstructorAudioPanel: React.FC<Props> = ({
           </button>
         )}
       </div>
+
+      {/* Active Subtopic Context Indicator */}
+      {sceneConfig.activeSubtopicLabel && (
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            gap: 6,
+            padding: '6px 9px',
+            borderRadius: 8,
+            background: '#eff6ff',
+            border: '1px solid #bfdbfe',
+            fontSize: 11.5,
+            color: '#1e3a8a',
+          }}
+        >
+          <Sparkles size={13} color="#1d4ed8" style={{ flexShrink: 0 }} />
+          <span>
+            Active Subtopic: <strong>{sceneConfig.activeSubtopicLabel}</strong>
+          </span>
+        </div>
+      )}
 
       {/* English / Telugu Language Selector */}
       <div
@@ -303,6 +337,77 @@ export const InstructorAudioPanel: React.FC<Props> = ({
             : sceneConfig.interactionInstruction[language]}
         </div>
       </div>
+
+      {/* Progressive Adaptive Hints (Revealed Tier-by-Tier, Never Spoiling Immediately) */}
+      {sceneConfig.adaptiveHints && sceneConfig.adaptiveHints.length > 0 && (
+        <div
+          style={{
+            border: '1px solid #fde68a',
+            borderRadius: 10,
+            padding: '10px 12px',
+            background: '#fffbeb',
+          }}
+        >
+          <div className="cb-between" style={{ marginBottom: revealedHintCount > 0 ? 6 : 0 }}>
+            <span
+              style={{
+                fontSize: 11.5,
+                fontWeight: 700,
+                color: '#92400e',
+                display: 'flex',
+                alignItems: 'center',
+                gap: 5,
+              }}
+            >
+              <HelpCircle size={13} color="#d97706" />
+              {language === 'en' ? 'Adaptive Hints' : 'సూచనలు (Adaptive Hints)'} ({revealedHintCount}/
+              {sceneConfig.adaptiveHints.length})
+            </span>
+            {revealedHintCount < sceneConfig.adaptiveHints.length ? (
+              <button
+                type="button"
+                className="cb-btn cb-btn-sm"
+                style={{ padding: '2px 8px', fontSize: 11 }}
+                onClick={() => setRevealedHintCount((c) => c + 1)}
+              >
+                {revealedHintCount === 0
+                  ? 'Reveal Hint 1'
+                  : `Next Hint (Tier ${revealedHintCount + 1})`}
+              </button>
+            ) : (
+              <button
+                type="button"
+                className="cb-btn cb-btn-sm cb-btn-ghost"
+                style={{ padding: '2px 6px', fontSize: 10.5 }}
+                onClick={() => setRevealedHintCount(0)}
+              >
+                Hide Hints
+              </button>
+            )}
+          </div>
+
+          {revealedHintCount > 0 && (
+            <div className="cb-stack-sm" style={{ gap: 5 }}>
+              {sceneConfig.adaptiveHints.slice(0, revealedHintCount).map((h) => (
+                <div
+                  key={h.tier}
+                  style={{
+                    fontSize: 12,
+                    color: '#78350f',
+                    background: '#ffffff',
+                    border: '1px solid #fde68a',
+                    borderRadius: 6,
+                    padding: '6px 8px',
+                    lineHeight: 1.45,
+                  }}
+                >
+                  <strong>Tier {h.tier}:</strong> {h.text[language]}
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Scene-Linked Explanation & Synchronized Transcript */}
       <div

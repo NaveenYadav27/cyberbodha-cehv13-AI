@@ -35,12 +35,24 @@ export interface LabComponentProps {
   markStep: (stepId: string) => void;
   completedSteps: string[];
   onCaptureBanner: (msg: string) => void;
+  activeTab?: M02SearchTabId;
+  onTabChange?: (tab: M02SearchTabId) => void;
 }
 
 /* ==================== LAB 01: SEARCH ENGINE INTELLIGENCE (SECTION 02 SUITE) ==================== */
-export const Lab01SearchIntel: React.FC<LabComponentProps> = ({ markStep, onCaptureBanner }) => {
+export const Lab01SearchIntel: React.FC<LabComponentProps> = ({
+  markStep,
+  onCaptureBanner,
+  activeTab: controlledTab,
+  onTabChange,
+}) => {
   const { addEvidence } = useApp();
-  const [activeTab, setActiveTab] = useState<M02SearchTabId>('google-ops');
+  const [internalTab, setInternalTab] = useState<M02SearchTabId>('google-ops');
+  const activeTab = controlledTab ?? internalTab;
+  const setActiveTab = (next: M02SearchTabId) => {
+    if (onTabChange) onTabChange(next);
+    else setInternalTab(next);
+  };
   const [query, setQuery] = useState('site:atlasmeridian.example');
   const [categoryFilter, setCategoryFilter] = useState<string>('All');
   const [capturedIds, setCapturedIds] = useState<string[]>([]);
