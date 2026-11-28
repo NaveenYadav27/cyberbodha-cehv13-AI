@@ -1,5 +1,16 @@
-import React, { useMemo, useState } from 'react';
-import { CheckCircle2, PlusCircle, Search, ShieldAlert, ShieldCheck } from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  Bot,
+  CheckCircle2,
+  Database,
+  Globe,
+  Lock,
+  PlusCircle,
+  Radar,
+  Search,
+  ShieldAlert,
+  ShieldCheck,
+} from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import {
   LAB01_SEARCH_INDEX,
@@ -10,6 +21,15 @@ import {
   SearchIndexItem,
 } from '../../data/labsData';
 import { DNS_RECORD_SPECS, DnsRecordSpec } from '../../data/dnsConceptData';
+import { M02SearchTabId } from '../../data/module02Section0102Data';
+import {
+  AiGoogleHackingPanel,
+  GhdbExplorerPanel,
+  GoogleQueryFunnelVisual,
+  OtherSearchEnginesPanel,
+  ShodanSimulatorPanel,
+  VpnFootprintingPanel,
+} from './SearchEngineExtendedPanels';
 
 export interface LabComponentProps {
   markStep: (stepId: string) => void;
@@ -17,12 +37,25 @@ export interface LabComponentProps {
   onCaptureBanner: (msg: string) => void;
 }
 
-/* ==================== LAB 01: SEARCH ENGINE INTELLIGENCE ==================== */
+/* ==================== LAB 01: SEARCH ENGINE INTELLIGENCE (SECTION 02 SUITE) ==================== */
 export const Lab01SearchIntel: React.FC<LabComponentProps> = ({ markStep, onCaptureBanner }) => {
   const { addEvidence } = useApp();
+  const [activeTab, setActiveTab] = useState<M02SearchTabId>('google-ops');
   const [query, setQuery] = useState('site:atlasmeridian.example');
   const [categoryFilter, setCategoryFilter] = useState<string>('All');
   const [capturedIds, setCapturedIds] = useState<string[]>([]);
+
+  useEffect(() => {
+    try {
+      const requested = window.sessionStorage.getItem('cb_lab01_tab') as M02SearchTabId | null;
+      if (requested) {
+        setActiveTab(requested);
+        window.sessionStorage.removeItem('cb_lab01_tab');
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
 
   const results = useMemo(() => {
     const tokens = query.trim().split(/\s+/).filter(Boolean);
@@ -95,9 +128,52 @@ export const Lab01SearchIntel: React.FC<LabComponentProps> = ({ markStep, onCapt
     onCaptureBanner(`Captured ${ev.id} into Evidence Portfolio!`);
   };
 
+  const section02Tabs: { id: M02SearchTabId; label: string; icon: React.ReactNode }[] = [
+    { id: 'google-ops', label: '1. Google Operators', icon: <Search size={13} /> },
+    { id: 'ghdb', label: '2. GHDB Database', icon: <Database size={13} /> },
+    { id: 'ai-dorking', label: '3. AI Google Hacking', icon: <Bot size={13} /> },
+    { id: 'vpn-footprint', label: '4. VPN Footprinting', icon: <Lock size={13} /> },
+    { id: 'shodan', label: '5. Shodan Assets', icon: <Radar size={13} /> },
+    { id: 'other-engines', label: '6. Other Engines', icon: <Globe size={13} /> },
+  ];
+
   return (
     <div className="cb-stack">
-      <form className="cb-card cb-stack-sm" onSubmit={handleSearchSubmit}>
+      {/* Section 02 Complete 6-Tool Search Engine Suite Tabs */}
+      <div className="cb-tabs" style={{ marginBottom: 4 }}>
+        {section02Tabs.map((t) => (
+          <button
+            key={t.id}
+            type="button"
+            className={`cb-tab ${activeTab === t.id ? 'active' : ''}`}
+            onClick={() => setActiveTab(t.id)}
+          >
+            {t.icon} {t.label}
+          </button>
+        ))}
+      </div>
+
+      {activeTab === 'ghdb' && (
+        <GhdbExplorerPanel markStep={markStep} onCaptureBanner={onCaptureBanner} />
+      )}
+      {activeTab === 'ai-dorking' && (
+        <AiGoogleHackingPanel markStep={markStep} onCaptureBanner={onCaptureBanner} />
+      )}
+      {activeTab === 'vpn-footprint' && (
+        <VpnFootprintingPanel markStep={markStep} onCaptureBanner={onCaptureBanner} />
+      )}
+      {activeTab === 'shodan' && (
+        <ShodanSimulatorPanel markStep={markStep} onCaptureBanner={onCaptureBanner} />
+      )}
+      {activeTab === 'other-engines' && (
+        <OtherSearchEnginesPanel markStep={markStep} onCaptureBanner={onCaptureBanner} />
+      )}
+
+      {activeTab === 'google-ops' && (
+        <>
+          <GoogleQueryFunnelVisual query={query} matchCount={results.length} />
+
+          <form className="cb-card cb-stack-sm" onSubmit={handleSearchSubmit}>
         <div className="cb-label">Simulated Passive Search Engine Query Bar</div>
         <div className="cb-row">
           <input
@@ -191,6 +267,8 @@ export const Lab01SearchIntel: React.FC<LabComponentProps> = ({ markStep, onCapt
             </div>
           ))}
         </div>
+      )}
+        </>
       )}
     </div>
   );

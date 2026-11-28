@@ -15,6 +15,8 @@ import {
 import { useApp } from '../context/AppContext';
 import { SUPPLEMENTARY_CURRICULUM_NODES } from '../data/curriculum';
 import { LearningStage } from '../types/app';
+import { Section01ScopeGateVisual } from '../components/labs/Section01ScopeGateVisual';
+import { M02_SECTION02_SUBTOPICS, M02SearchTabId } from '../data/module02Section0102Data';
 
 const STAGES: { id: LearningStage; num: string; label: string }[] = [
   { id: 'learn', num: '1', label: 'LEARN' },
@@ -271,6 +273,77 @@ export const LearnView: React.FC = () => {
           {/* STAGE 2 — UNDERSTAND */}
           {stage === 'understand' && (
             <div className="cb-stack">
+              {activeTopic.id === 'm02-foundations' && <Section01ScopeGateVisual />}
+
+              {activeTopic.id === 'm02-search-intel' && (
+                <div className="cb-card cb-stack-sm" style={{ borderLeft: '4px solid var(--blue-600)' }}>
+                  <div className="cb-between">
+                    <div>
+                      <span className="cb-badge cb-badge-blue">
+                        SECTION 02 — COMPLETE 7-SUBTOPIC SEARCH INTELLIGENCE JOURNEY
+                      </span>
+                      <h3 style={{ margin: '4px 0 0', fontSize: 15.5, color: 'var(--navy-950)' }}>
+                        Footprinting through Search Engines — Interactive Labs on Atlas Meridian
+                      </h3>
+                    </div>
+                  </div>
+                  <div className="cb-grid-2" style={{ gap: 10 }}>
+                    {M02_SECTION02_SUBTOPICS.map((sub) => (
+                      <div
+                        key={sub.id}
+                        style={{
+                          background: '#f8fbff',
+                          border: '1px solid var(--border-light)',
+                          borderRadius: 8,
+                          padding: '9px 11px',
+                          display: 'flex',
+                          flexDirection: 'column',
+                          justifyContent: 'space-between',
+                          gap: 6,
+                        }}
+                      >
+                        <div>
+                          <div className="cb-between" style={{ marginBottom: 3 }}>
+                            <strong style={{ fontSize: 13, color: 'var(--navy-950)' }}>
+                              {sub.number} {sub.title}
+                            </strong>
+                            <span
+                              className={`cb-badge ${
+                                sub.truthLevel === 'Conceptual' ? 'cb-badge-blue' : 'cb-badge-amber'
+                              }`}
+                            >
+                              {sub.truthLevel}
+                            </span>
+                          </div>
+                          <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
+                            {sub.summary}
+                          </div>
+                        </div>
+                        <div>
+                          <button
+                            type="button"
+                            className="cb-btn cb-btn-sm cb-btn-primary"
+                            onClick={() => {
+                              try {
+                                window.sessionStorage.setItem(
+                                  'cb_lab01_tab',
+                                  sub.targetTab as M02SearchTabId
+                                );
+                              } catch {
+                                // ignore
+                              }
+                              navigate('labs', { labId: 'lab-01' });
+                            }}
+                          >
+                            Launch Interactive Lab <ArrowRight size={12} />
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
               <div className="cb-card cb-stack-sm">
                 <div className="cb-label">Choose How You Want to Understand This Concept</div>
                 <div className="cb-row">
