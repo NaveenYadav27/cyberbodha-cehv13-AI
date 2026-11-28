@@ -35,7 +35,7 @@ const JOURNEY_STEPS = [
 ];
 
 export const MissionControlView: React.FC = () => {
-  const { state, metrics, pilotCompletion, navigate } = useApp();
+  const { state, metrics, pilotCompletion, instructorModeUnlocked, navigate } = useApp();
   const childTopics = SUPPLEMENTARY_CURRICULUM_NODES.filter((n) => n.parentId !== null);
   const currentTopic =
     SUPPLEMENTARY_CURRICULUM_NODES.find((n) => n.id === state.navigation.currentTopicId) ||
@@ -111,13 +111,15 @@ export const MissionControlView: React.FC = () => {
             >
               <ShieldCheck size={15} /> Open Module 01 Visual Pilot
             </button>
-            <button
-              type="button"
-              className="cb-btn"
-              onClick={() => navigate('m01-studio')}
-            >
-              <Sliders size={14} /> Instructor Studio
-            </button>
+            {instructorModeUnlocked && (
+              <button
+                type="button"
+                className="cb-btn"
+                onClick={() => navigate('m01-studio')}
+              >
+                <Sliders size={14} /> Instructor Studio
+              </button>
+            )}
           </div>
         </div>
       </div>

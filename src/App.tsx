@@ -16,6 +16,7 @@ import { CompetencyCareerView } from './views/CompetencyCareerView';
 import { FeedbackView } from './views/FeedbackView';
 import { Module01PilotView } from './views/Module01PilotView';
 import { InstructorStudioView } from './views/InstructorStudioView';
+import { InstructorGateModal } from './components/InstructorGateModal';
 
 const ActiveRouteRenderer: React.FC = () => {
   const { state, setMentorDrawerOpen } = useApp();
@@ -51,6 +52,7 @@ const ActiveRouteRenderer: React.FC = () => {
         </button>
       )}
       <MentorDrawer />
+      <InstructorGateModal />
     </>
   );
 };

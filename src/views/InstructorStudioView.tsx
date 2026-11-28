@@ -12,6 +12,7 @@ import {
   FileText,
   History,
   Layers,
+  Lock,
   MicOff,
   Plus,
   RotateCcw,
@@ -41,7 +42,14 @@ import {
 type StudioTab = 'scenario' | 'scenes' | 'audio' | 'quiz' | 'publish';
 
 export const InstructorStudioView: React.FC = () => {
-  const { state, updateModule01Pilot, navigate } = useApp();
+  const {
+    state,
+    instructorModeUnlocked,
+    setInstructorModalOpen,
+    lockInstructorMode,
+    updateModule01Pilot,
+    navigate,
+  } = useApp();
   const studio = state.module01Pilot.studio;
 
   const [tab, setTab] = useState<StudioTab>('scenario');
@@ -297,6 +305,42 @@ export const InstructorStudioView: React.FC = () => {
     },
   ];
 
+  if (!instructorModeUnlocked) {
+    return (
+      <div className="cb-stack">
+        <div className="cb-card cb-stack" style={{ maxWidth: 640, margin: '24px auto', borderTop: '4px solid var(--navy-800)' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+            <Lock size={22} color="#1d4ed8" />
+            <h1 style={{ margin: 0, fontSize: 19, color: 'var(--navy-950)' }}>
+              Instructor Studio Restricted — Student Mode Active
+            </h1>
+          </div>
+          <p style={{ margin: 0, fontSize: 13.5, color: 'var(--text-secondary)' }}>
+            This workspace is reserved for course instructors to author lesson scenarios, upload
+            narration recordings, and manage assessments. Student Mode keeps these tools hidden so
+            learners stay focused on their mission.
+          </p>
+          <div className="cb-row">
+            <button
+              type="button"
+              className="cb-btn cb-btn-primary"
+              onClick={() => navigate('m01-pilot')}
+            >
+              Return to Student Learning Workspace
+            </button>
+            <button
+              type="button"
+              className="cb-btn"
+              onClick={() => setInstructorModalOpen(true)}
+            >
+              <Lock size={14} /> Unlock Instructor Mode (PIN Required)
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="cb-stack">
       {/* Page Header */}
@@ -328,6 +372,13 @@ export const InstructorStudioView: React.FC = () => {
             onClick={() => setTab('publish')}
           >
             <Save size={14} /> Save &amp; Publish
+          </button>
+          <button
+            type="button"
+            className="cb-btn cb-btn-danger"
+            onClick={lockInstructorMode}
+          >
+            <Lock size={14} /> Lock Instructor Mode
           </button>
         </div>
       </div>

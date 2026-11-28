@@ -416,9 +416,14 @@ export const VpnFootprintingPanel: React.FC<SharedPanelProps> = ({ markStep, onC
             See how passive search queries, TLS certificates, and banner headers reveal remote VPN
             gateways—then toggle defensive controls to shrink the external exposure.
           </div>
+          <div style={{ fontSize: 11.5, color: 'var(--text-muted)', marginTop: 4 }}>
+            <strong>Simulation Notice:</strong> The percentage gauge is an{' '}
+            <strong>Illustrative Teaching Metric (Simulated)</strong> reflecting toggled classroom
+            controls—not a live vulnerability scan or real security measurement.
+          </div>
         </div>
         <span className={`cb-badge ${exposureScore === 0 ? 'cb-badge-green' : 'cb-badge-red'}`}>
-          VPN Exposure Risk: {exposureScore}%
+          Illustrative Teaching Metric (Simulated): {exposureScore}%
         </span>
       </div>
 

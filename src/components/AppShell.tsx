@@ -10,6 +10,7 @@ import {
   FileSpreadsheet,
   FlaskConical,
   Home,
+  Lock,
   Menu,
   MessageSquare,
   Network,
@@ -20,6 +21,7 @@ import {
   ShieldCheck,
   Sliders,
   Terminal,
+  Unlock,
   Wrench,
   X,
 } from 'lucide-react';
@@ -45,6 +47,9 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
     storageEngine,
     metrics,
     pilotCompletion,
+    instructorModeUnlocked,
+    setInstructorModalOpen,
+    lockInstructorMode,
     navigate,
     setMentorDrawerOpen,
   } = useApp();
@@ -63,13 +68,17 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
       badge: () =>
         pilotCompletion.lessonCompleted ? 'Done' : `${pilotCompletion.overallProgressPct}%`,
     },
-    {
-      id: 'm01-studio',
-      label: 'M01: Instructor Studio',
-      group: 'Module 01: Visual Pilot',
-      icon: Sliders,
-      badge: () => state.module01Pilot.studio.currentVersion,
-    },
+    ...(instructorModeUnlocked
+      ? [
+          {
+            id: 'm01-studio' as const,
+            label: 'M01: Instructor Studio',
+            group: 'Module 01: Visual Pilot' as const,
+            icon: Sliders,
+            badge: () => state.module01Pilot.studio.currentVersion,
+          },
+        ]
+      : []),
     { id: 'home', label: 'Home / Mission Control', group: 'Core Journey', icon: Home },
     {
       id: 'mindmap',
@@ -247,6 +256,24 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
               : 'Save Error'}
           </span>
 
+          {instructorModeUnlocked && (
+            <button
+              type="button"
+              className="cb-btn cb-btn-sm"
+              style={{
+                background: 'rgba(245, 158, 11, 0.22)',
+                borderColor: 'rgba(251, 191, 36, 0.5)',
+                color: '#fde68a',
+                padding: '3px 9px',
+                fontSize: 11,
+              }}
+              onClick={lockInstructorMode}
+              title="Lock Instructor Mode and return to Student Mode"
+            >
+              <Unlock size={12} /> Instructor Mode (Lock)
+            </button>
+          )}
+
           <button
             type="button"
             className="cb-btn cb-btn-sm cb-btn-blue"
@@ -300,10 +327,30 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
             <div style={{ fontWeight: 700, color: 'var(--navy-900)', marginBottom: 3 }}>
               {state.studentIdentity.displayName || 'Classroom Learner'} ({state.studentIdentity.studentId})
             </div>
-            <div>Offline-Ready Classroom Mode</div>
+            <div>{instructorModeUnlocked ? 'Instructor Mode (Unlocked)' : 'Student Mode • Local Browser Storage'}</div>
             <div style={{ fontSize: 10.5, color: 'var(--text-muted)', marginTop: 2 }}>
               Authorized fictional simulation only.
             </div>
+            <button
+              type="button"
+              onClick={() => setInstructorModalOpen(true)}
+              style={{
+                marginTop: 6,
+                background: 'none',
+                border: 'none',
+                padding: 0,
+                fontSize: 11,
+                color: 'var(--text-muted)',
+                cursor: 'pointer',
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 4,
+                textDecoration: 'underline',
+              }}
+            >
+              {instructorModeUnlocked ? <Unlock size={11} /> : <Lock size={11} />}
+              {instructorModeUnlocked ? 'Manage Instructor Session' : 'Instructor Access'}
+            </button>
           </div>
         </aside>
 

@@ -26,6 +26,7 @@ interface Props {
   audioAsset?: AudioAssetMetadata;
   sceneInteractionComplete: boolean;
   externalPlaySignal: number;
+  instructorModeUnlocked: boolean;
   onChangeLanguage: (lang: PilotLanguage) => void;
   onOpenInstructorStudio: () => void;
 }
@@ -44,6 +45,7 @@ export const InstructorAudioPanel: React.FC<Props> = ({
   audioAsset,
   sceneInteractionComplete,
   externalPlaySignal,
+  instructorModeUnlocked,
   onChangeLanguage,
   onOpenInstructorStudio,
 }) => {
@@ -126,14 +128,16 @@ export const InstructorAudioPanel: React.FC<Props> = ({
             Instructor Experience
           </strong>
         </div>
-        <button
-          type="button"
-          className="cb-btn cb-btn-sm cb-btn-ghost"
-          onClick={onOpenInstructorStudio}
-          title="Open Instructor Studio to manage audio and content"
-        >
-          <Sliders size={12} /> Studio
-        </button>
+        {instructorModeUnlocked && (
+          <button
+            type="button"
+            className="cb-btn cb-btn-sm cb-btn-ghost"
+            onClick={onOpenInstructorStudio}
+            title="Open Instructor Studio to manage audio and content"
+          >
+            <Sliders size={12} /> Studio
+          </button>
+        )}
       </div>
 
       {/* English / Telugu Language Selector */}
@@ -247,15 +251,17 @@ export const InstructorAudioPanel: React.FC<Props> = ({
                 </div>
               </div>
             </div>
-            <div>
-              <button
-                type="button"
-                className="cb-btn cb-btn-sm"
-                onClick={onOpenInstructorStudio}
-              >
-                <Upload size={12} /> Upload Recording in Studio
-              </button>
-            </div>
+            {instructorModeUnlocked && (
+              <div>
+                <button
+                  type="button"
+                  className="cb-btn cb-btn-sm"
+                  onClick={onOpenInstructorStudio}
+                >
+                  <Upload size={12} /> Upload Recording in Studio
+                </button>
+              </div>
+            )}
           </div>
         )}
       </div>

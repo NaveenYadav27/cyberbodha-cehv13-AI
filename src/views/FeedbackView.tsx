@@ -14,8 +14,9 @@ const RATING_FIELDS = [
 ] as const;
 
 export const FeedbackView: React.FC = () => {
-  const { state, addStudentFeedback, addInstructorObservation } = useApp();
+  const { state, instructorModeUnlocked, addStudentFeedback, addInstructorObservation } = useApp();
   const [mode, setMode] = useState<'student' | 'instructor'>('student');
+  const activeMode = instructorModeUnlocked ? mode : 'student';
   const [savedNotice, setSavedNotice] = useState<string | null>(null);
 
   const [sessionLabel, setSessionLabel] = useState('Module 02 Classroom Pilot — Session 1');
@@ -189,12 +190,14 @@ export const FeedbackView: React.FC = () => {
       </div>
 
       <div className="cb-tabs">
-        <button type="button" className={`cb-tab ${mode === 'student' ? 'active' : ''}`} onClick={() => setMode('student')}>
+        <button type="button" className={`cb-tab ${activeMode === 'student' ? 'active' : ''}`} onClick={() => setMode('student')}>
           Student Session Feedback ({state.studentFeedback.length})
         </button>
-        <button type="button" className={`cb-tab ${mode === 'instructor' ? 'active' : ''}`} onClick={() => setMode('instructor')}>
-          <Shield size={13} /> Instructor-Only Observations ({state.instructorObservations.length})
-        </button>
+        {instructorModeUnlocked && (
+          <button type="button" className={`cb-tab ${activeMode === 'instructor' ? 'active' : ''}`} onClick={() => setMode('instructor')}>
+            <Shield size={13} /> Instructor-Only Observations ({state.instructorObservations.length})
+          </button>
+        )}
       </div>
 
       {savedNotice && (
@@ -204,7 +207,7 @@ export const FeedbackView: React.FC = () => {
         </div>
       )}
 
-      {mode === 'student' ? (
+      {activeMode === 'student' ? (
         <form className="cb-card cb-stack" onSubmit={handleStudentSubmit}>
           <div>
             <label className="cb-label">Session / Lab Label</label>

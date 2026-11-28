@@ -173,6 +173,11 @@ interface AppContextValue {
   storageEngine: 'indexeddb' | 'localstorage' | 'none';
   metrics: DerivedMetrics;
   pilotCompletion: PilotCompletionSummary;
+  instructorModeUnlocked: boolean;
+  instructorModalOpen: boolean;
+  setInstructorModalOpen: (open: boolean) => void;
+  unlockInstructorMode: (pin: string) => { ok: boolean; error?: string };
+  lockInstructorMode: () => void;
   mentorDrawerOpen: boolean;
   setMentorDrawerOpen: (open: boolean) => void;
   navigate: (route: NavRoute, opts?: { topicId?: string; stage?: LearningStage; conceptId?: string; labId?: string }) => void;
@@ -226,13 +231,41 @@ function scoreToCompetencyStatus(score: number, hasEvidence: boolean, independen
   return 'Independently demonstrated';
 }
 
+const INSTRUCTOR_SESSION_KEY = 'cb_instructor_session_v1';
+const CONFIGURED_INSTRUCTOR_PIN =
+  (import.meta.env.VITE_INSTRUCTOR_PIN as string | undefined)?.trim() || 'CB-INST-2026';
+
 export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [state, setState] = useState<StudentState>(() => createInitialStudentState());
   const [hydrated, setHydrated] = useState(false);
   const [saveStatus, setSaveStatus] = useState<'saved' | 'saving' | 'error'>('saved');
   const [storageEngine, setStorageEngine] = useState<'indexeddb' | 'localstorage' | 'none'>('none');
   const [mentorDrawerOpen, setMentorDrawerOpen] = useState(false);
+  const [instructorModeUnlocked, setInstructorModeUnlocked] = useState<boolean>(() => {
+    try {
+      return window.sessionStorage.getItem(INSTRUCTOR_SESSION_KEY) === 'unlocked';
+    } catch {
+      return false;
+    }
+  });
+  const [instructorModalOpen, setInstructorModalOpen] = useState(false);
   const saveTimer = useRef<number | null>(null);
+
+  // URL shortcut (?mode=instructor or ?instructor=1) ONLY opens the PIN challenge modal once on mount; never bypasses PIN.
+  useEffect(() => {
+    try {
+      const params = new URLSearchParams(window.location.search);
+      if (
+        (params.get('mode') === 'instructor' || params.get('instructor') === '1') &&
+        !instructorModeUnlocked
+      ) {
+        setInstructorModalOpen(true);
+      }
+    } catch {
+      // ignore
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -725,6 +758,19 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const navigate: AppContextValue['navigate'] = (route, opts) => {
+    if (route === 'm01-studio') {
+      let sessionOk = instructorModeUnlocked;
+      try {
+        sessionOk =
+          sessionOk || window.sessionStorage.getItem(INSTRUCTOR_SESSION_KEY) === 'unlocked';
+      } catch {
+        // ignore
+      }
+      if (!sessionOk) {
+        setInstructorModalOpen(true);
+        return;
+      }
+    }
     touch((prev) => ({
       ...prev,
       navigation: {
@@ -1020,6 +1066,41 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }));
   };
 
+  const unlockInstructorMode: AppContextValue['unlockInstructorMode'] = (pin) => {
+    if (pin.trim() !== CONFIGURED_INSTRUCTOR_PIN) {
+      return { ok: false, error: 'Incorrect Instructor Session PIN. Student Mode remains active.' };
+    }
+    try {
+      window.sessionStorage.setItem(INSTRUCTOR_SESSION_KEY, 'unlocked');
+    } catch {
+      // ignore storage errors
+    }
+    setInstructorModeUnlocked(true);
+    return { ok: true };
+  };
+
+  const lockInstructorMode: AppContextValue['lockInstructorMode'] = () => {
+    try {
+      window.sessionStorage.removeItem(INSTRUCTOR_SESSION_KEY);
+      const url = new URL(window.location.href);
+      if (url.searchParams.has('mode') || url.searchParams.has('instructor')) {
+        url.searchParams.delete('mode');
+        url.searchParams.delete('instructor');
+        window.history.replaceState({}, '', url.toString());
+      }
+    } catch {
+      // ignore
+    }
+    setInstructorModeUnlocked(false);
+    touch((prev) => ({
+      ...prev,
+      navigation: {
+        ...prev.navigation,
+        lastRoute: prev.navigation.lastRoute === 'm01-studio' ? 'm01-pilot' : prev.navigation.lastRoute,
+      },
+    }));
+  };
+
   const exportAllDataJson = () => JSON.stringify(state, null, 2);
 
   const importAllDataJson = (raw: string): { ok: boolean; error?: string } => {
@@ -1076,6 +1157,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         storageEngine,
         metrics,
         pilotCompletion,
+        instructorModeUnlocked,
+        instructorModalOpen,
+        setInstructorModalOpen,
+        unlockInstructorMode,
+        lockInstructorMode,
         mentorDrawerOpen,
         setMentorDrawerOpen,
         navigate,

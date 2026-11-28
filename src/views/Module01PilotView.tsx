@@ -37,7 +37,7 @@ import { Scene8Assessment } from '../components/m01/Scene8Assessment';
 import { InstructorAudioPanel } from '../components/m01/InstructorAudioPanel';
 
 export const Module01PilotView: React.FC = () => {
-  const { state, pilotCompletion, updateModule01Pilot, navigate } = useApp();
+  const { state, pilotCompletion, instructorModeUnlocked, updateModule01Pilot, navigate } = useApp();
   const pilot = state.module01Pilot;
   const studio = pilot.studio;
   const org = useMemo(() => resolveOrgScenario(studio), [studio]);
@@ -144,13 +144,15 @@ export const Module01PilotView: React.FC = () => {
         </div>
 
         <div className="cb-row" style={{ gap: 8 }}>
-          <button
-            type="button"
-            className="cb-btn cb-btn-sm"
-            onClick={() => navigate('m01-studio')}
-          >
-            <Sliders size={13} /> Instructor Studio
-          </button>
+          {instructorModeUnlocked && (
+            <button
+              type="button"
+              className="cb-btn cb-btn-sm"
+              onClick={() => navigate('m01-studio')}
+            >
+              <Sliders size={13} /> Instructor Studio
+            </button>
+          )}
           <button
             type="button"
             className="cb-btn cb-btn-sm cb-btn-ghost"
@@ -809,6 +811,7 @@ export const Module01PilotView: React.FC = () => {
             audioAsset={activeAudioAsset}
             sceneInteractionComplete={currentSceneDone}
             externalPlaySignal={audioPlaySignal}
+            instructorModeUnlocked={instructorModeUnlocked}
             onChangeLanguage={(lang) =>
               updateModule01Pilot((prev) => ({ ...prev, language: lang }))
             }
