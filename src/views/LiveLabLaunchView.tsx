@@ -32,6 +32,7 @@ import {
   fetchLiveLabAuthStatus,
   fetchLiveLabInventory,
   LabAuditEvent,
+  LabAuditIntegrity,
   learnerLogin,
   LearnerSessionRecord,
   LiveLabAuthStatus,
@@ -60,6 +61,7 @@ export const LiveLabLaunchView: React.FC = () => {
   const [inventory, setInventory] = useState<LiveLabInventoryResponse | null>(null);
   const [sessions, setSessions] = useState<LearnerSessionRecord[]>([]);
   const [auditEvents, setAuditEvents] = useState<LabAuditEvent[]>([]);
+  const [auditIntegrity, setAuditIntegrity] = useState<LabAuditIntegrity | null>(null);
   const [loading, setLoading] = useState(true);
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [banner, setBanner] = useState<{ kind: 'info' | 'ok' | 'err'; text: string } | null>(null);
@@ -115,13 +117,16 @@ export const LiveLabLaunchView: React.FC = () => {
             ]);
             setSessions(sessRes.sessions);
             setAuditEvents(auditRes.events);
+            setAuditIntegrity(auditRes.integrity || null);
           } catch {
             setSessions([]);
             setAuditEvents([]);
+            setAuditIntegrity(null);
           }
         } else {
           setSessions([]);
           setAuditEvents([]);
+          setAuditIntegrity(null);
         }
       } else {
         setInventory(null);
@@ -274,6 +279,8 @@ export const LiveLabLaunchView: React.FC = () => {
 
   const catalog = authStatus?.allowlistedVms || [];
   const noVncAvailable = Boolean(authStatus?.serverOnline && authStatus?.capabilities?.embeddedNoVnc);
+  const powerControlsEnabled = Boolean(authStatus?.capabilities?.powerControlsEnabled);
+  const autoShutdownEnabled = Boolean(authStatus?.capabilities?.autoShutdownEnabled);
 
   return (
     <div className="cb-stack">
@@ -294,6 +301,13 @@ export const LiveLabLaunchView: React.FC = () => {
             ) : (
               <span className="cb-badge cb-badge-amber">
                 <MonitorOff size={11} /> Live Server Required for noVNC
+              </span>
+            )}
+            {authStatus?.serverOnline && (
+              <span className={`cb-badge ${powerControlsEnabled ? 'cb-badge-blue' : 'cb-badge-amber'}`}>
+                {powerControlsEnabled
+                  ? 'VM Power Controls: Enabled'
+                  : 'Acceptance Mode: VM Power & Auto-Shutdown Disabled'}
               </span>
             )}
             {authStatus?.serverOnline && (
@@ -765,25 +779,42 @@ export const LiveLabLaunchView: React.FC = () => {
                         </button>
                       </div>
 
-                      {/* Admin-Only Start / Graceful Shutdown Controls */}
+                      {/* Admin-Only Start / Graceful Shutdown Controls (Fail-Closed in Acceptance Mode) */}
                       {authStatus.role === 'admin' ? (
-                        <div className="cb-row" style={{ gap: 8, marginTop: 2 }}>
-                          <button
-                            type="button"
-                            className="cb-btn cb-btn-sm cb-btn-primary"
-                            disabled={isRunning || busyAction === `${vm.vmid}-start`}
-                            onClick={() => handleVmPower(vm.vmid, vm.name, 'start')}
-                          >
-                            <Play size={13} /> Start VM
-                          </button>
-                          <button
-                            type="button"
-                            className="cb-btn cb-btn-sm"
-                            disabled={!isRunning || busyAction === `${vm.vmid}-shutdown`}
-                            onClick={() => handleVmPower(vm.vmid, vm.name, 'shutdown')}
-                          >
-                            <Power size={13} /> Graceful Shutdown
-                          </button>
+                        <div className="cb-stack-sm" style={{ gap: 4, marginTop: 2 }}>
+                          <div className="cb-row" style={{ gap: 8 }}>
+                            <button
+                              type="button"
+                              className="cb-btn cb-btn-sm cb-btn-primary"
+                              disabled={!powerControlsEnabled || isRunning || busyAction === `${vm.vmid}-start`}
+                              onClick={() => handleVmPower(vm.vmid, vm.name, 'start')}
+                              title={
+                                powerControlsEnabled
+                                  ? 'Start allowlisted VM'
+                                  : 'Disabled in Acceptance Mode (LAB_ENABLE_POWER_CONTROLS=0)'
+                              }
+                            >
+                              <Play size={13} /> Start VM
+                            </button>
+                            <button
+                              type="button"
+                              className="cb-btn cb-btn-sm"
+                              disabled={!powerControlsEnabled || !isRunning || busyAction === `${vm.vmid}-shutdown`}
+                              onClick={() => handleVmPower(vm.vmid, vm.name, 'shutdown')}
+                              title={
+                                powerControlsEnabled
+                                  ? 'Request graceful ACPI shutdown'
+                                  : 'Disabled in Acceptance Mode (LAB_ENABLE_POWER_CONTROLS=0)'
+                              }
+                            >
+                              <Power size={13} /> Graceful Shutdown
+                            </button>
+                          </div>
+                          {!powerControlsEnabled && (
+                            <div style={{ fontSize: 11, color: '#92400e' }}>
+                              Power controls locked in Acceptance Mode (<code>LAB_ENABLE_POWER_CONTROLS=0</code>).
+                            </div>
+                          )}
                         </div>
                       ) : (
                         <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>
@@ -929,12 +960,15 @@ export const LiveLabLaunchView: React.FC = () => {
                   >
                     <input
                       type="checkbox"
-                      checked={newLearnerAutoShutdown}
+                      disabled={!autoShutdownEnabled}
+                      checked={autoShutdownEnabled && newLearnerAutoShutdown}
                       onChange={(e) => setNewLearnerAutoShutdown(e.target.checked)}
                     />
                     <span>
-                      <strong>Auto-shutdown policy on expiry:</strong> Request graceful ACPI shutdown when this session
-                      expires (only if no other active learner session is assigned to the same VM).
+                      <strong>Auto-shutdown policy on expiry:</strong>{' '}
+                      {autoShutdownEnabled
+                        ? 'Request graceful ACPI shutdown when this session expires (only if no other active learner session is assigned to the same VM).'
+                        : 'Disabled in Acceptance Mode (set LAB_ENABLE_POWER_CONTROLS=1 and LAB_ENABLE_AUTO_SHUTDOWN=1 only after host acceptance passes).'}
                     </span>
                   </label>
                 </div>
@@ -999,14 +1033,26 @@ export const LiveLabLaunchView: React.FC = () => {
           {authStatus.role === 'admin' && (
             <div className="cb-card cb-stack-sm">
               <div className="cb-between">
-                <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
                   <FileText size={16} color="#1d4ed8" />
                   <strong style={{ fontSize: 15, color: 'var(--navy-950)' }}>
-                    Admin-Only: Append-Only Lab Security Audit Log ({auditEvents.length} recent)
+                    Admin-Only: Hash-Chained Security Audit Log ({auditEvents.length} recent)
                   </strong>
+                  {auditIntegrity && (
+                    <span className={`cb-badge ${auditIntegrity.valid ? 'cb-badge-green' : 'cb-badge-red'}`}>
+                      {auditIntegrity.valid
+                        ? `SHA-256 Chain Intact (${auditIntegrity.totalEntries} entries)`
+                        : `CHAIN TAMPER DETECTED at seq ${auditIntegrity.brokenAtSeq}`}
+                    </span>
+                  )}
+                  <span className="cb-badge cb-badge-supp">
+                    {authStatus.capabilities?.auditSyslogForwarding
+                      ? 'External Syslog Forwarding: Active'
+                      : 'Local Hash-Chained JSONL (Configure LAB_AUDIT_SYSLOG_HOST for off-host immutability)'}
+                  </span>
                 </div>
                 <button type="button" className="cb-btn cb-btn-sm" onClick={loadAll}>
-                  <RefreshCw size={12} /> Refresh Audit Log
+                  <RefreshCw size={12} /> Refresh &amp; Verify Chain
                 </button>
               </div>
 

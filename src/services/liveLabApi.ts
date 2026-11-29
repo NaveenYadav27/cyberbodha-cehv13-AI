@@ -35,10 +35,14 @@ export interface LiveLabAuthStatus {
   capabilities?: {
     allowedActions: string[];
     adminOnlyActions: string[];
+    powerControlsEnabled?: boolean;
+    autoShutdownEnabled?: boolean;
     embeddedNoVnc: boolean;
     noVncStatus: string;
     persistentSessions?: boolean;
     auditLogging?: boolean;
+    auditHashChained?: boolean;
+    auditSyslogForwarding?: boolean;
   };
 }
 
@@ -111,6 +115,7 @@ export interface VmConsoleGrant {
 }
 
 export interface LabAuditEvent {
+  seq?: number;
   ts: string;
   eventType: string;
   actorRole: string;
@@ -120,6 +125,16 @@ export interface LabAuditEvent {
   sessionId: string | null;
   outcome: string;
   detail: string;
+  prevHash?: string;
+  entryHash?: string;
+}
+
+export interface LabAuditIntegrity {
+  valid: boolean;
+  totalEntries: number;
+  brokenAtSeq: number | null;
+  tailHash: string;
+  reason: string | null;
 }
 
 const DEFAULT_HEADERS: Record<string, string> = {
@@ -232,6 +247,11 @@ export async function revokeLearnerSession(sessionId: string): Promise<{ ok: boo
   return apiRequest(`/api/lab/sessions/${sessionId}/revoke`, { method: 'POST' });
 }
 
-export async function fetchLabAuditLog(limit = 60): Promise<{ events: LabAuditEvent[] }> {
-  return apiRequest<{ events: LabAuditEvent[] }>(`/api/lab/audit?limit=${limit}`, { method: 'GET' });
+export async function fetchLabAuditLog(
+  limit = 60
+): Promise<{ events: LabAuditEvent[]; integrity?: LabAuditIntegrity }> {
+  return apiRequest<{ events: LabAuditEvent[]; integrity?: LabAuditIntegrity }>(
+    `/api/lab/audit?limit=${limit}`,
+    { method: 'GET' }
+  );
 }

@@ -51,6 +51,7 @@ PVE_TLS_CA_FILE = os.environ.get("PVE_TLS_CA_FILE", "/etc/cyberbodha-lab-agent/p
 PVE_TLS_INSECURE = os.environ.get("PVE_TLS_INSECURE", "0").strip() == "1"
 
 STORAGE_POOL = os.environ.get("PVE_LAB_STORAGE", "lab-lvm").strip()
+POWER_CONTROLS_ENABLED = os.environ.get("PVE_ENABLE_POWER_CONTROLS", "0").strip() == "1"
 ALLOWED_VMIDS = {
     value.strip()
     for value in os.environ.get("PVE_LAB_VMIDS", "102,103,104").split(",")
@@ -238,6 +239,7 @@ def inventory() -> dict[str, Any]:
         "storage_pool": _storage_summary(),
         "allowlisted_vmids": sorted(int(v) for v in ALLOWED_VMIDS),
         "auth_mode": "pve-api-token",
+        "power_controls_enabled": POWER_CONTROLS_ENABLED,
         "vnc_proxy_enabled": True,
         "vms": sorted(selected, key=lambda item: item["vmid"]),
     }
@@ -431,6 +433,7 @@ class Handler(BaseHTTPRequestHandler):
                 "storage_pool": STORAGE_POOL,
                 "allowlisted_vmids": sorted(int(v) for v in ALLOWED_VMIDS),
                 "auth_mode": "pve-api-token",
+                "power_controls_enabled": POWER_CONTROLS_ENABLED,
                 "vnc_proxy_enabled": True,
             })
             return
@@ -469,9 +472,14 @@ class Handler(BaseHTTPRequestHandler):
 
         path = urlparse(self.path).path
 
-        # Allowlisted VM power actions ONLY (start / graceful shutdown)
+        # Allowlisted VM power actions ONLY (start / graceful shutdown — fail-closed during acceptance!)
         match = re.fullmatch(r"/api/vms/(\d+)/(start|shutdown)", path)
         if match and match.group(1) in ALLOWED_VMIDS:
+            if not POWER_CONTROLS_ENABLED:
+                self._json(403, {
+                    "error": "VM power controls are disabled (PVE_ENABLE_POWER_CONTROLS=0 acceptance mode)."
+                })
+                return
             vmid, action = match.groups()
             try:
                 task = pve_api_request(f"/nodes/{NODE}/qemu/{vmid}/status/{action}", method="POST")
@@ -514,6 +522,7 @@ if __name__ == "__main__":
     print(
         f"Proxmox lab agent (least-privilege PVEAPIToken) listening on {LISTEN}:{PORT}; "
         f"node={NODE}; storage={STORAGE_POOL}; api={PVE_API_URL}; "
+        f"power_controls={'ENABLED' if POWER_CONTROLS_ENABLED else 'DISABLED (acceptance mode)'}; "
         f"allowlisted VMs={','.join(sorted(ALLOWED_VMIDS))}; "
         f"allowed clients={','.join(sorted(ALLOWED_CLIENTS))}",
         flush=True,

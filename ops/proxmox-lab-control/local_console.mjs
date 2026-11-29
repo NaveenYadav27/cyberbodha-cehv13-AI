@@ -18,6 +18,7 @@
 //   - NO clone, delete, snapshot rollback, shell, or arbitrary command endpoints.
 
 import { createServer } from 'node:http';
+import { createSocket } from 'node:dgram';
 import { createConnection } from 'node:net';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import {
@@ -45,6 +46,10 @@ const expectedNode = (process.env.PVE_NODE || 'proxmox2').trim();
 const expectedStorage = (process.env.PVE_LAB_STORAGE || 'lab-lvm').trim();
 const cookieSecureMode = (process.env.LAB_COOKIE_SECURE || 'auto').trim().toLowerCase(); // auto | true | false
 const trustTailscaleProxy = process.env.LAB_TRUST_PROXY !== '0';
+const powerControlsEnabled = process.env.LAB_ENABLE_POWER_CONTROLS === '1';
+const autoShutdownEnabled = process.env.LAB_ENABLE_AUTO_SHUTDOWN === '1';
+const auditSyslogHost = (process.env.LAB_AUDIT_SYSLOG_HOST || '').trim();
+const auditSyslogPort = Number(process.env.LAB_AUDIT_SYSLOG_PORT || '514');
 const reaperIntervalMs = Math.max(1000, Number(process.env.LAB_REAPER_INTERVAL_MS || '15000'));
 
 const allowedVmids = new Set(
@@ -151,8 +156,108 @@ function savePersistentAssignments() {
   }
 }
 
+let auditLastSeq = 0;
+let auditLastHash = 'GENESIS';
+
+function computeAuditEntryHash(core) {
+  return createHash('sha256')
+    .update(
+      JSON.stringify({
+        seq: core.seq,
+        ts: core.ts,
+        eventType: core.eventType,
+        actorRole: core.actorRole,
+        actorId: core.actorId,
+        clientIp: core.clientIp,
+        vmid: core.vmid,
+        sessionId: core.sessionId,
+        outcome: core.outcome,
+        detail: core.detail,
+        prevHash: core.prevHash,
+      }),
+      'utf8'
+    )
+    .digest('hex');
+}
+
+function loadAuditChainHead() {
+  if (!existsSync(auditLogPath)) {
+    auditLastSeq = 0;
+    auditLastHash = 'GENESIS';
+    return;
+  }
+  try {
+    const lines = readFileSync(auditLogPath, 'utf8')
+      .split(/\r?\n/)
+      .filter((line) => line.trim().length > 0);
+    if (lines.length === 0) return;
+    const last = JSON.parse(lines[lines.length - 1]);
+    if (typeof last.seq === 'number' && typeof last.entryHash === 'string') {
+      auditLastSeq = last.seq;
+      auditLastHash = last.entryHash;
+    }
+  } catch {
+    // preserve default; verifyAuditChain() will report any corruption explicitly
+  }
+}
+
+function verifyAuditChain() {
+  if (!existsSync(auditLogPath)) {
+    return { valid: true, totalEntries: 0, brokenAtSeq: null, tailHash: 'GENESIS', reason: null };
+  }
+  const lines = readFileSync(auditLogPath, 'utf8')
+    .split(/\r?\n/)
+    .filter((line) => line.trim().length > 0);
+  let expectedSeq = 1;
+  let expectedPrev = 'GENESIS';
+  for (let i = 0; i < lines.length; i += 1) {
+    let entry;
+    try {
+      entry = JSON.parse(lines[i]);
+    } catch {
+      return { valid: false, totalEntries: lines.length, brokenAtSeq: expectedSeq, tailHash: expectedPrev, reason: `Malformed JSON at line ${i + 1}` };
+    }
+    if (entry.seq !== expectedSeq) {
+      return { valid: false, totalEntries: lines.length, brokenAtSeq: expectedSeq, tailHash: expectedPrev, reason: `Sequence mismatch at line ${i + 1}: expected ${expectedSeq}, got ${entry.seq}` };
+    }
+    if (entry.prevHash !== expectedPrev) {
+      return { valid: false, totalEntries: lines.length, brokenAtSeq: entry.seq, tailHash: expectedPrev, reason: `Broken prevHash link at seq ${entry.seq}` };
+    }
+    const recomputed = computeAuditEntryHash(entry);
+    if (entry.entryHash !== recomputed) {
+      return { valid: false, totalEntries: lines.length, brokenAtSeq: entry.seq, tailHash: expectedPrev, reason: `Tampered entryHash at seq ${entry.seq}` };
+    }
+    expectedSeq += 1;
+    expectedPrev = entry.entryHash;
+  }
+  return { valid: true, totalEntries: lines.length, brokenAtSeq: null, tailHash: expectedPrev, reason: null };
+}
+
+function forwardAuditToSyslog(entry) {
+  if (!auditSyslogHost || !isTailscaleOrLoopback(auditSyslogHost)) return;
+  try {
+    const udp = createSocket('udp4');
+    // RFC 5424 facility local4 (20) severity info (6) => PRI <166>
+    const msg = Buffer.from(
+      `<166>1 ${entry.ts} cyberbodha-laptop lab-control - ${entry.eventType} - ${JSON.stringify(entry)}`,
+      'utf8'
+    );
+    udp.send(msg, auditSyslogPort, auditSyslogHost, () => {
+      try {
+        udp.close();
+      } catch {
+        // ignore
+      }
+    });
+  } catch {
+    // non-fatal; local hash-chained JSONL still written
+  }
+}
+
 function writeAuditEvent(event) {
-  const entry = {
+  auditLastSeq += 1;
+  const core = {
+    seq: auditLastSeq,
     ts: new Date().toISOString(),
     eventType: event.eventType,
     actorRole: event.actorRole || 'anonymous',
@@ -162,13 +267,18 @@ function writeAuditEvent(event) {
     sessionId: event.sessionId || null,
     outcome: event.outcome || 'ok',
     detail: event.detail || '',
+    prevHash: auditLastHash,
   };
+  const entryHash = computeAuditEntryHash(core);
+  const entry = { ...core, entryHash };
+  auditLastHash = entryHash;
   try {
     ensureDataDir();
     appendFileSync(auditLogPath, `${JSON.stringify(entry)}\n`, { encoding: 'utf8', mode: 0o600 });
   } catch (err) {
     console.error(`Audit log write error: ${err instanceof Error ? err.message : String(err)}`);
   }
+  forwardAuditToSyslog(entry);
 }
 
 function readRecentAuditEvents(limit = 100) {
@@ -560,7 +670,7 @@ async function runExpiryReaper() {
       detail: `Learner session ${assignment.id} expired (autoShutdownOnExpiry=${Boolean(assignment.autoShutdownOnExpiry)})`,
     });
 
-    if (assignment.autoShutdownOnExpiry) {
+    if (autoShutdownEnabled && powerControlsEnabled && assignment.autoShutdownOnExpiry) {
       const otherActiveOnSameVm = [...learnerAssignments.values()].some(
         (other) =>
           other.id !== assignment.id &&
@@ -703,6 +813,12 @@ function validateStartupConfig() {
     console.error('REFUSING TO START: PVE_LAB_VMIDS must include at least one numeric VMID.');
     return false;
   }
+  if (auditSyslogHost && !isTailscaleOrLoopback(auditSyslogHost)) {
+    console.error(
+      `REFUSING TO START: LAB_AUDIT_SYSLOG_HOST (${auditSyslogHost}) must be a Tailscale IP (100.64.0.0/10) or loopback.`
+    );
+    return false;
+  }
   return true;
 }
 
@@ -736,12 +852,18 @@ const server = createServer(async (req, res) => {
       },
       allowlistedVms: ALLOWLISTED_VM_CATALOG,
       capabilities: {
-        allowedActions: ['inventory', 'start', 'shutdown', 'console'],
+        allowedActions: powerControlsEnabled
+          ? ['inventory', 'start', 'shutdown', 'console']
+          : ['inventory', 'console'],
         adminOnlyActions: ['start', 'shutdown', 'assign_learner_session', 'revoke_learner_session', 'audit_log'],
+        powerControlsEnabled,
+        autoShutdownEnabled: autoShutdownEnabled && powerControlsEnabled,
         embeddedNoVnc: true,
         noVncStatus: 'Authenticated same-origin WebSocket noVNC proxy enabled (per-session scoped).',
         persistentSessions: true,
         auditLogging: true,
+        auditHashChained: true,
+        auditSyslogForwarding: Boolean(auditSyslogHost),
       },
     });
   }
@@ -1016,6 +1138,21 @@ const server = createServer(async (req, res) => {
       if (!allowedVmids.has(vmid)) {
         return sendJson(res, 404, { error: `VM ${vmid} is not in the allowlist.` });
       }
+      if (!powerControlsEnabled) {
+        writeAuditEvent({
+          eventType: 'vm_action_blocked_acceptance_mode',
+          actorRole: 'admin',
+          actorId: principal.user,
+          clientIp,
+          vmid: Number(vmid),
+          outcome: 'denied',
+          detail: `Blocked ${action} on VM ${vmid}: LAB_ENABLE_POWER_CONTROLS=0 (acceptance mode)`,
+        });
+        return sendJson(res, 403, {
+          error:
+            'VM power controls are disabled in Acceptance Mode (set LAB_ENABLE_POWER_CONTROLS=1 after host verification).',
+        });
+      }
       const upstream = await fetchUpstreamAgent(`/api/vms/${vmid}/${action}`, 'POST');
       writeAuditEvent({
         eventType: action === 'start' ? 'vm_start_requested' : 'vm_shutdown_requested',
@@ -1029,13 +1166,20 @@ const server = createServer(async (req, res) => {
       return sendJson(res, upstream.status, upstream.data);
     }
 
-    // Admin-only Audit Log Reader
+    // Admin-only Audit Log Reader & Hash Chain Verifier
+    if (req.method === 'GET' && pathname === '/api/lab/audit/verify') {
+      if (principal.role !== 'admin') {
+        return sendJson(res, 403, { error: 'Forbidden: Admin role required.' });
+      }
+      return sendJson(res, 200, verifyAuditChain());
+    }
+
     if (req.method === 'GET' && pathname === '/api/lab/audit') {
       if (principal.role !== 'admin') {
         return sendJson(res, 403, { error: 'Forbidden: Admin role required.' });
       }
       const limit = Number(url.searchParams.get('limit') || '100');
-      return sendJson(res, 200, { events: readRecentAuditEvents(limit) });
+      return sendJson(res, 200, { events: readRecentAuditEvents(limit), integrity: verifyAuditChain() });
     }
 
     // Admin-only Learner Session Assignment API (persisted to disk)
@@ -1079,7 +1223,8 @@ const server = createServer(async (req, res) => {
       const learnerName = String(body.learnerName || '').trim() || learnerId;
       const vmidStr = String(body.vmid || '').trim();
       const durationMinutes = Math.min(480, Math.max(1, Number(body.durationMinutes || 120)));
-      const autoShutdownOnExpiry = Boolean(body.autoShutdownOnExpiry);
+      const autoShutdownOnExpiry =
+        autoShutdownEnabled && powerControlsEnabled && Boolean(body.autoShutdownOnExpiry);
       const notes = String(body.notes || '').trim().slice(0, 160);
 
       if (!learnerId || !/^[A-Za-z0-9_.-]{2,40}$/.test(learnerId)) {
@@ -1380,6 +1525,7 @@ if (!validateStartupConfig()) {
   process.exitCode = 1;
 } else {
   loadPersistentAssignments();
+  loadAuditChainHead();
   const reaperTimer = setInterval(() => {
     runExpiryReaper().catch((err) => {
       console.error(`Session reaper error: ${err instanceof Error ? err.message : String(err)}`);
@@ -1390,8 +1536,13 @@ if (!validateStartupConfig()) {
   server.listen(port, host, () => {
     console.log(`CyberBodha laptop lab-control server: http://${host}:${port}`);
     console.log(`  Upstream Proxmox agent (server-side only): ${agentUrl} (node=${expectedNode}, storage=${expectedStorage})`);
-    console.log(`  Allowlisted VMIDs: ${[...allowedVmids].join(', ')} (inventory, start, graceful shutdown, authenticated noVNC WS proxy)`);
-    console.log(`  Persistent state & audit log dir: ${dataDir} (loaded ${learnerAssignments.size} saved learner assignment(s))`);
+    console.log(
+      `  Power controls: ${powerControlsEnabled ? 'ENABLED' : 'DISABLED (Acceptance Mode — set LAB_ENABLE_POWER_CONTROLS=1 when ready)'} | Auto-shutdown on expiry: ${autoShutdownEnabled && powerControlsEnabled ? 'ENABLED' : 'DISABLED'}`
+    );
+    console.log(`  Allowlisted VMIDs: ${[...allowedVmids].join(', ')} (inventory + authenticated noVNC WS proxy${powerControlsEnabled ? ' + start/graceful shutdown' : ''})`);
+    console.log(
+      `  Persistent state & hash-chained audit dir: ${dataDir} (loaded ${learnerAssignments.size} learner assignment(s), audit seq=${auditLastSeq}${auditSyslogHost ? `, syslog->${auditSyslogHost}:${auditSyslogPort}` : ''})`
+    );
     console.log(`  Cookie Secure mode: ${cookieSecureMode} (auto sets Secure behind Tailscale Serve HTTPS)`);
     console.log(
       hasPortalDist

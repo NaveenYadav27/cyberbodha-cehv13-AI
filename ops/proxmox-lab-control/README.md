@@ -86,6 +86,9 @@ PVE_TLS_CA_FILE=/etc/cyberbodha-lab-agent/pve-root-ca.pem
 PVE_API_TOKEN_ID=cyberbodha-lab@pve!lab-agent
 PVE_API_TOKEN_SECRET=REPLACE_WITH_PVE_TOKEN_UUID
 PVE_LAB_AGENT_TOKEN=REPLACE_WITH_SHARED_48_CHAR_SECRET
+# Acceptance-mode safety switch: keep 0 during initial VM 103 read-only + console verification.
+# Flip to 1 ONLY after API permissions, console, and VLAN isolation are verified.
+PVE_ENABLE_POWER_CONTROLS=0
 EOF
 chown root:cyberbodha-agent /etc/cyberbodha-lab-agent/agent.env
 chmod 0640 /etc/cyberbodha-lab-agent/agent.env
@@ -139,6 +142,14 @@ $env:PVE_NODE            = 'proxmox2'
 $env:PVE_LAB_STORAGE     = 'lab-lvm'
 $env:PVE_LAB_VMIDS       = '102,103,104'
 $env:PVE_LAB_AGENT_TOKEN = 'REPLACE_WITH_SAME_SHARED_48_CHAR_SECRET'
+# Acceptance-mode safety switches (DEFAULT = 0 / DISABLED for safe VM 103 acceptance):
+# Flip to '1' ONLY after real-host API, noVNC console, revocation, and VLAN tests pass.
+$env:LAB_ENABLE_POWER_CONTROLS = '0'
+$env:LAB_ENABLE_AUTO_SHUTDOWN  = '0'
+# Optional: forward every audit event immediately off-process to an immutable Tailscale syslog host
+# (e.g., Splunk / rsyslog collector that the laptop service cannot modify):
+# $env:LAB_AUDIT_SYSLOG_HOST = '100.x.y.z'
+# $env:LAB_AUDIT_SYSLOG_PORT = '514'
 # Optional (defaults to 'admin' + random one-run password printed once at startup):
 # $env:LAB_CONSOLE_USER     = 'admin'
 # $env:LAB_CONSOLE_PASSWORD = 'YOUR_16_PLUS_CHAR_ADMIN_PASSWORD'
@@ -195,7 +206,24 @@ New-NetFirewallRule `
 
 ---
 
-## Operational Files (Persisted Locally on Laptop, Gitignored)
+## Operational Files & Tamper-Resistant Audit Protection
 
 - `ops/proxmox-lab-control/data/learner-sessions.json` — Persisted learner VM assignments (`accessCodeHash` SHA-256 only; never plaintext access codes or admin passwords).
-- `ops/proxmox-lab-control/data/audit.jsonl` — Append-only JSONL security audit trail covering logins, VM start/shutdown requests, session creation/revocation/expiry, live noVNC console connect/disconnect/forced-termination, and expiry auto-shutdown triggers.
+- `ops/proxmox-lab-control/data/audit.jsonl` — SHA-256 hash-chained (`seq`, `prevHash`, `entryHash`) JSONL security audit trail covering logins, VM actions, session creation/revocation/expiry, live noVNC console connect/disconnect/forced-termination, and expiry policy events.
+
+### Protecting Audit Logs Against Modification by the Lab-Control Service
+Application-level append-only hash chaining detects tampering (`node .\ops\proxmox-lab-control\verify_audit_chain.mjs`), **but true tamper resistance requires preventing the lab-control service itself from rewriting historical entries**:
+1. **Off-Host Forwarding (Recommended):** Set `LAB_AUDIT_SYSLOG_HOST` (Tailscale IP of a separate log collector / SIEM where the laptop service has no write/delete shell access) so every audit event is shipped immediately out-of-process via RFC 5424 syslog.
+2. **Windows NTFS Append-Only ACL (Local Hardening):** Run `local_console.mjs` under a dedicated standard Windows user account and grant that account **Create Files / Append Data (`AD`)** ONLY on `audit.jsonl` while denying **Write Data (`WD`)** and **Delete (`D`)** (administrators retain full read/verify access).
+
+---
+
+## Step 6 — Safe 6-Step Real-Host Acceptance Test (VM 103 First)
+
+Run the read-only PowerShell acceptance script while `LAB_ENABLE_POWER_CONTROLS=0` and `PVE_ENABLE_POWER_CONTROLS=0` (zero real VMs started/stopped):
+
+```powershell
+.\ops\proxmox-lab-control\verify_vm103_acceptance.ps1 -ConsoleUrl 'http://100.67.217.64:8787' -TargetVmid 103
+node .\ops\proxmox-lab-control\verify_audit_chain.mjs
+```
+
