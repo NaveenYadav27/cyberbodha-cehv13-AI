@@ -182,14 +182,14 @@ export const M02_VISUAL_SCENES: Record<M02VisualSceneId, M02VisualSceneConfig> =
   'm02-scene-3-search-mechanics': {
     sceneId: 'm02-scene-3-search-mechanics',
     shortLabel: '3. Search Engine Mechanics',
-    truthLevel: 'Conceptual',
+    truthLevel: 'Real execution',
     title: {
-      en: 'Scene 3 — How Search Engines, GHDB, VPNs & Shodan Reveal Assets',
-      te: 'దృశ్యం 3 — సెర్చ్ ఇంజిన్లు, GHDB, VPN మరియు Shodan ఆస్తులను ఎలా చూపిస్తాయి',
+      en: 'Scene 3 — Passive Recon Live Lab (Google Dorks, AI Linter, DNS/TLS & Shodan)',
+      te: 'దృశ్యం 3 — పాసివ్ రికాన్ లైవ్ ల్యాబ్ (Google డార్క్స్, AI ఆడిటర్, DNS/TLS & Shodan)',
     },
     explanation: {
-      en: 'Search engines constantly crawl web pages, documents, TLS certificates, and service banners into giant searchable indexes. Ethical hackers query those indexes using structured operators to discover unintended public exposure.',
-      te: 'సెర్చ్ ఇంజిన్లు వెబ్ పేజీలు, డాక్యుమెంట్లు, TLS సర్టిఫికెట్లు మరియు సర్వర్ బ్యానర్లను నిరంతరం ఇండెక్స్ చేస్తాయి. ఎథికల్ హ్యాకర్లు ప్రత్యేక ఆపరేటర్లతో అనుకోకుండా బహిర్గతమైన అంశాలను గుర్తిస్తారు.',
+      en: 'Run real passive lookups directly from your browser against public services (Google DNS, crt.sh, Shodan InternetDB) on authorized test targets, audit AI-drafted dorks, and copy passive vs. active terminal commands.',
+      te: 'అధీకృత పరీక్షా టార్గెట్లపై మీ బ్రౌజర్ నుండే నేరుగా పబ్లిక్ సర్వీసులకు (Google DNS, crt.sh, Shodan InternetDB) పాసివ్ లుకప్స్ నడపండి మరియు AI డార్క్‌లను ఆడిట్ చేయండి.',
     },
     transcript: {
       en: 'Explore all four intelligence layers in the interactive search mechanics visualizer: Google Operators & GHDB, AI-Assisted Dorking Verification, VPN & TLS Certificate Footprinting, and Shodan/Multi-Engine Banner Intelligence.',

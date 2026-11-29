@@ -464,8 +464,8 @@ function clearSessionCookieHeader(req) {
 
 function securityHeaders(contentType, extraHeaders = {}, isStaticAsset = false) {
   const csp = isStaticAsset
-    ? "default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self' ws: wss:; base-uri 'none'; frame-ancestors 'none'"
-    : "default-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self' ws: wss:; base-uri 'none'; frame-ancestors 'none'";
+    ? "default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self' ws: wss: https://dns.google https://crt.sh https://internetdb.shodan.io; base-uri 'none'; frame-ancestors 'none'"
+    : "default-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self' ws: wss: https://dns.google https://crt.sh https://internetdb.shodan.io; base-uri 'none'; frame-ancestors 'none'";
   return {
     'Content-Type': contentType,
     'Cache-Control': isStaticAsset ? 'private, max-age=300' : 'no-store',
