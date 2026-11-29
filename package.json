@@ -9,9 +9,11 @@
     "build:student": "tsc -b && vite build --config vite.student.config.ts",
     "build:standalone": "tsc -b && vite build --config vite.standalone.config.ts",
     "preview": "vite preview",
-    "preview:student": "vite preview --outDir dist-student"
+    "preview:student": "vite preview --outDir dist-student",
+    "lab:server": "node ops/proxmox-lab-control/local_console.mjs"
   },
   "dependencies": {
+    "@novnc/novnc": "^1.7.0",
     "lucide-react": "^0.511.0",
     "react": "^19.1.0",
     "react-dom": "^19.1.0"

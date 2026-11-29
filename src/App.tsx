@@ -7,6 +7,7 @@ import { MindmapView } from './views/MindmapView';
 import { LearnView } from './views/LearnView';
 import { ConceptExplorerView } from './views/ConceptExplorerView';
 import { GuidedLabsView } from './views/GuidedLabsView';
+import { LiveLabLaunchView } from './views/LiveLabLaunchView';
 import { ReconWorkspaceView } from './views/ReconWorkspaceView';
 import { TroubleshootingView } from './views/TroubleshootingView';
 import { MentorDrawer, MentorView } from './views/MentorView';
@@ -34,6 +35,7 @@ const ActiveRouteRenderer: React.FC = () => {
         {route === 'learn' && <LearnView />}
         {route === 'concepts' && <ConceptExplorerView />}
         {route === 'labs' && <GuidedLabsView />}
+        {route === 'live-labs' && <LiveLabLaunchView />}
         {route === 'workspace' && <ReconWorkspaceView />}
         {route === 'troubleshooting' && <TroubleshootingView />}
         {route === 'mentor' && <MentorView />}

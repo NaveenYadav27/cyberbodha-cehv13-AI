@@ -27,6 +27,7 @@ export default defineConfig({
       }
     : undefined,
   build: {
+    target: 'es2022',
     outDir: 'dist-standalone',
     emptyOutDir: true,
   },

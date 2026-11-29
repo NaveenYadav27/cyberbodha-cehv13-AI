@@ -25,8 +25,27 @@ export default defineConfig({
         ],
       }
     : undefined,
+  build: {
+    target: 'es2022',
+  },
+  optimizeDeps: {
+    esbuildOptions: {
+      target: 'es2022',
+    },
+  },
   server: {
     port: 5173,
     strictPort: false,
+    proxy: {
+      '/api/auth': {
+        target: process.env.LAB_CONSOLE_PROXY_TARGET || 'http://100.67.217.64:8787',
+        changeOrigin: true,
+      },
+      '/api/lab': {
+        target: process.env.LAB_CONSOLE_PROXY_TARGET || 'http://100.67.217.64:8787',
+        changeOrigin: true,
+        ws: true,
+      },
+    },
   },
 });

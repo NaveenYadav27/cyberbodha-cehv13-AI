@@ -10,6 +10,7 @@ export type NavRoute =
   | 'learn'
   | 'concepts'
   | 'labs'
+  | 'live-labs'
   | 'workspace'
   | 'troubleshooting'
   | 'mentor'

@@ -10,6 +10,7 @@ import {
   FlaskConical,
   Network,
   Play,
+  Server,
   ShieldAlert,
   ShieldCheck,
   Sliders,
@@ -78,6 +79,9 @@ export const MissionControlView: React.FC = () => {
           </button>
           <button type="button" className="cb-btn" onClick={() => navigate('mindmap')}>
             <Network size={15} /> Full Module Map
+          </button>
+          <button type="button" className="cb-btn" onClick={() => navigate('live-labs')}>
+            <Server size={15} /> Live Lab Launch (PVE)
           </button>
         </div>
       </div>

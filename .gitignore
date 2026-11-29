@@ -8,6 +8,9 @@ dist-standalone/
 .netlify/
 *.tsbuildinfo
 
+# Local runtime lab-control state & audit logs (never commit)
+ops/proxmox-lab-control/data/
+
 # Local environment & editor files
 .env
 .env.*

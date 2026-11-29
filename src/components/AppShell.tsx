@@ -17,6 +17,7 @@ import {
   PanelLeftClose,
   PanelLeftOpen,
   Save,
+  Server,
   ShieldAlert,
   ShieldCheck,
   Sliders,
@@ -113,6 +114,13 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
       group: 'Practice & Operations',
       icon: FlaskConical,
       badge: () => `${metrics.labsCompletedCount}/9`,
+    },
+    {
+      id: 'live-labs',
+      label: 'Live Lab Launch',
+      group: 'Practice & Operations',
+      icon: Server,
+      badge: () => 'PVE',
     },
     {
       id: 'workspace',
