@@ -1,20 +1,21 @@
 /**
- * Cloudflare Pages Functions edge authentication & CEHv13 AI entitlement module
+ * Cloudflare Pages Functions edge authentication & CEH v13 AI entitlement module
  * for ethicalacademy.cyberbodha.com (`cyberbodha-cehv13-AI`).
  *
  * Security invariants:
  * - OIDC Authorization Code + mandatory PKCE (S256), state, and nonce.
- * - Asymmetric ES256 JWT cryptographic verification against auth.cyberbodha.com JWKS.
+ * - Asymmetric ES256 JWT cryptographic verification against auth.cyberbodha.com JWKS
+ *   (validates iss, aud, alg, kid, exp, sub, and token_use).
  * - Strictly host-only AES-256-GCM sealed HttpOnly cookies (NO Domain=.cyberbodha.com).
- * - Live server-to-server entitlement verification (POST /api/v1/entitlements/verify)
- *   for `ceh-v13-ai-ethical-hacking` (and `vapt-professional`) using X-Service-Key.
- * - Bounded offline lease (max 24 hours, capped by enrollment expiry) for offline-first IndexedDB.
+ * - Exact single-course authorization: requires `ceh-v13-ai-ethical-hacking` ONLY.
+ *   `vapt-professional` is kept strictly separate and NEVER authorizes CEH v13 AI.
+ * - Client-verifiable asymmetric ES256 bounded offline leases signed server-side with
+ *   OFFLINE_LEASE_SIGNING_PRIVATE_JWK (private key never leaves server; public JWK exposed
+ *   for offline browser verification).
  */
 
-export const ETHICAL_ACADEMY_COURSES = [
-  'ceh-v13-ai-ethical-hacking',
-  'vapt-professional',
-] as const;
+export const CEHV13_REQUIRED_COURSE = 'ceh-v13-ai-ethical-hacking' as const;
+export const OFFLINE_LEASE_AUDIENCE = 'cyberbodha-cehv13-offline' as const;
 
 export interface EthicalKvLike {
   get(key: string): Promise<string | null>;
@@ -27,6 +28,8 @@ export interface EthicalPagesEnv {
   AUTH_CLIENT_SECRET?: string;
   AUTH_SESSION_SECRET?: string;
   AUTH_SERVICE_KEY?: string;
+  /** ECDSA P-256 private JWK used exclusively server-side to sign offline leases */
+  OFFLINE_LEASE_SIGNING_PRIVATE_JWK?: string;
   /** Optional max offline lease duration in hours (default 24, max 72) */
   OFFLINE_LEASE_MAX_HOURS?: string;
   /** Optional Cloudflare KV namespace for online student progress sync */
@@ -57,8 +60,8 @@ export interface OidcTxState {
 export interface LiveEntitlementResult {
   authorized: boolean;
   reason: string;
+  course_slug?: string;
   active_courses: string[];
-  matched_courses?: string[];
   expires_at?: string | null;
   revoked_at?: string | null;
   revoked_reason?: string | null;
@@ -66,15 +69,36 @@ export interface LiveEntitlementResult {
   entitlement_version?: number;
 }
 
-export interface OfflineLease {
-  subject: string;
+export interface PublicEcJwk extends JsonWebKey {
+  kty: 'EC';
+  crv: 'P-256';
+  x: string;
+  y: string;
+  kid: string;
+  alg: 'ES256';
+  use: 'sig';
+}
+
+interface PrivateEcJwk extends PublicEcJwk {
+  d: string;
+}
+
+export interface OfflineLeaseClaims {
+  iss: string;
+  aud: typeof OFFLINE_LEASE_AUDIENCE;
+  sub: string;
   email: string;
-  courseSlugs: string[];
-  issuedAt: string;
-  leaseExpiresAt: string;
-  enrollmentExpiresAt: string | null;
-  entitlementVersion: number;
-  signature: string;
+  course_slugs: string[];
+  iat: number;
+  exp: number;
+  enrollment_exp: number | null;
+  entitlement_version: number;
+}
+
+export interface SignedOfflineLeaseBundle {
+  token: string;
+  publicJwk: PublicEcJwk;
+  claims: OfflineLeaseClaims;
 }
 
 interface PublicJwk extends JsonWebKey {
@@ -88,8 +112,11 @@ interface PublicJwk extends JsonWebKey {
 const jwksCache = new Map<string, { fetchedAt: number; keys: PublicJwk[] }>();
 const JWKS_TTL_MS = 5 * 60 * 1000;
 
+let cachedLeaseKey: { raw: string; kid: string; privateKey: CryptoKey; publicJwk: PublicEcJwk } | null = null;
+
 export function clearEthicalJwksCache(): void {
   jwksCache.clear();
+  cachedLeaseKey = null;
 }
 
 export function resolveEthicalAuthConfig(env: EthicalPagesEnv) {
@@ -245,9 +272,10 @@ export async function verifyOidcJwt(
   jwtToken: string,
   issuerUrl: string,
   expectedAud: string,
-  expectedTokenUse?: 'access' | 'id',
+  expectedTokenUse: 'access' | 'id' = 'access',
   fetcher: typeof fetch = fetch
 ): Promise<Record<string, unknown> | null> {
+  if (!issuerUrl || !expectedAud) return null;
   const segments = jwtToken.split('.');
   if (segments.length !== 3) return null;
   const [headerSeg, payloadSeg, sigSeg] = segments as [string, string, string];
@@ -302,6 +330,7 @@ export async function verifyOidcJwt(
   if (typeof payload['exp'] !== 'number' || payload['exp'] <= nowSec) return null;
   if (typeof payload['sub'] !== 'string' || !payload['sub']) return null;
   if (expectedTokenUse === 'access' && payload['token_use'] !== 'access') return null;
+  if (expectedTokenUse === 'id' && payload['token_use'] === 'access') return null;
 
   return payload;
 }
@@ -318,7 +347,7 @@ export async function resolveEthicalSession(
   const cfg = resolveEthicalAuthConfig(env);
   if (!cfg.configured) return { session: null };
 
-  // Also support direct Bearer ES256 access tokens for API verification/automation
+  // Support direct Bearer ES256 access tokens (strictly scoped to aud=ethicalacademy & token_use=access)
   const authHeader = request.headers.get('authorization');
   if (authHeader?.startsWith('Bearer ')) {
     const bearer = authHeader.slice(7).trim();
@@ -356,13 +385,11 @@ export async function resolveEthicalSession(
     };
   }
 
-  // Verify access token signature & expiration
   const verified = await verifyOidcJwt(session.access_token, cfg.issuerUrl, cfg.clientId, 'access', fetcher);
   if (verified) {
     return { session };
   }
 
-  // Refresh if access token expired
   if (!session.refresh_token) {
     return {
       session: null,
@@ -424,6 +451,10 @@ export async function resolveEthicalSession(
   };
 }
 
+/**
+ * Strictly requires the exact `ceh-v13-ai-ethical-hacking` entitlement.
+ * `vapt-professional` is a separate course and does NOT grant CEH v13 AI access.
+ */
 export async function verifyCehEntitlementLive(
   subject: string,
   env: EthicalPagesEnv,
@@ -443,7 +474,7 @@ export async function verifyCehEntitlementLive(
       },
       body: JSON.stringify({
         subject,
-        course_slugs: [...ETHICAL_ACADEMY_COURSES],
+        course_slug: CEHV13_REQUIRED_COURSE,
         allow_admin_bypass: true,
         allow_instructor_bypass: true,
       }),
@@ -454,11 +485,19 @@ export async function verifyCehEntitlementLive(
     }
 
     const data = (await res.json()) as LiveEntitlementResult;
+    const isStaffBypass = data.reason === 'role_bypass' && Boolean(data.bypass_role);
+    const activeCourses = Array.isArray(data.active_courses) ? data.active_courses : [];
+
+    // Defense in depth: non-staff authorization MUST include exact `ceh-v13-ai-ethical-hacking`
+    const strictlyAuthorized =
+      Boolean(data.authorized) &&
+      (isStaffBypass || activeCourses.includes(CEHV13_REQUIRED_COURSE));
+
     return {
-      authorized: Boolean(data.authorized),
-      reason: data.reason || (data.authorized ? 'active' : 'denied'),
-      active_courses: Array.isArray(data.active_courses) ? data.active_courses : [],
-      matched_courses: data.matched_courses,
+      authorized: strictlyAuthorized,
+      reason: strictlyAuthorized ? data.reason || 'active' : data.authorized ? 'course_scope_mismatch' : data.reason || 'denied',
+      course_slug: CEHV13_REQUIRED_COURSE,
+      active_courses: activeCourses,
       expires_at: data.expires_at ?? null,
       revoked_at: data.revoked_at ?? null,
       revoked_reason: data.revoked_reason ?? null,
@@ -470,44 +509,112 @@ export async function verifyCehEntitlementLive(
   }
 }
 
+export async function loadOfflineLeaseSigningKey(env: EthicalPagesEnv): Promise<{
+  kid: string;
+  privateKey: CryptoKey;
+  publicJwk: PublicEcJwk;
+} | null> {
+  const raw = env.OFFLINE_LEASE_SIGNING_PRIVATE_JWK?.trim();
+  if (!raw) return null;
+
+  if (cachedLeaseKey && cachedLeaseKey.raw === raw) {
+    return {
+      kid: cachedLeaseKey.kid,
+      privateKey: cachedLeaseKey.privateKey,
+      publicJwk: cachedLeaseKey.publicJwk,
+    };
+  }
+
+  let parsed: Partial<PrivateEcJwk>;
+  try {
+    parsed = JSON.parse(raw) as Partial<PrivateEcJwk>;
+  } catch {
+    return null;
+  }
+
+  if (parsed.kty !== 'EC' || parsed.crv !== 'P-256' || !parsed.x || !parsed.y || !parsed.d) {
+    return null;
+  }
+
+  const kid = parsed.kid || 'cb-ceh-lease-es256-1';
+  const publicJwk: PublicEcJwk = {
+    kty: 'EC',
+    crv: 'P-256',
+    x: parsed.x,
+    y: parsed.y,
+    kid,
+    alg: 'ES256',
+    use: 'sig',
+  };
+  const privateJwk: PrivateEcJwk = { ...publicJwk, d: parsed.d };
+
+  const privateKey = await crypto.subtle.importKey(
+    'jwk',
+    privateJwk,
+    { name: 'ECDSA', namedCurve: 'P-256' },
+    false,
+    ['sign']
+  );
+
+  cachedLeaseKey = { raw, kid, privateKey, publicJwk };
+  return { kid, privateKey, publicJwk };
+}
+
+/**
+ * Mints a client-verifiable ES256 asymmetric signed offline authorization lease.
+ * Private key stays exclusively in Cloudflare Pages Secrets; public JWK is exposed
+ * to the browser for cryptographic offline verification.
+ */
 export async function mintBoundedOfflineLease(params: {
   session: SealedEthicalSession;
   entitlement: LiveEntitlementResult;
   env: EthicalPagesEnv;
-}): Promise<OfflineLease> {
-  const cfg = resolveEthicalAuthConfig(params.env);
-  const nowMs = Date.now();
-  const maxLeaseMs = nowMs + cfg.maxLeaseHours * 3600 * 1000;
-  const enrollExpMs = params.entitlement.expires_at ? Date.parse(params.entitlement.expires_at) : NaN;
-  const effectiveExpMs = !Number.isNaN(enrollExpMs) ? Math.min(maxLeaseMs, enrollExpMs) : maxLeaseMs;
+  issuer?: string;
+}): Promise<SignedOfflineLeaseBundle | null> {
+  if (!params.entitlement.authorized) return null;
 
-  const unsigned = {
-    subject: params.session.user.sub,
+  const keyBundle = await loadOfflineLeaseSigningKey(params.env);
+  if (!keyBundle) return null;
+
+  const cfg = resolveEthicalAuthConfig(params.env);
+  const nowSec = Math.floor(Date.now() / 1000);
+  const maxLeaseExpSec = nowSec + cfg.maxLeaseHours * 3600;
+  const enrollExpMs = params.entitlement.expires_at ? Date.parse(params.entitlement.expires_at) : NaN;
+  const enrollExpSec = !Number.isNaN(enrollExpMs) ? Math.floor(enrollExpMs / 1000) : null;
+  const effectiveExpSec = enrollExpSec !== null ? Math.min(maxLeaseExpSec, enrollExpSec) : maxLeaseExpSec;
+
+  if (effectiveExpSec <= nowSec) return null;
+
+  const claims: OfflineLeaseClaims = {
+    iss: params.issuer || 'https://ethicalacademy.cyberbodha.com',
+    aud: OFFLINE_LEASE_AUDIENCE,
+    sub: params.session.user.sub,
     email: params.session.user.email,
-    courseSlugs: params.entitlement.matched_courses?.length
-      ? params.entitlement.matched_courses
-      : [...ETHICAL_ACADEMY_COURSES],
-    issuedAt: new Date(nowMs).toISOString(),
-    leaseExpiresAt: new Date(Math.max(nowMs, effectiveExpMs)).toISOString(),
-    enrollmentExpiresAt: params.entitlement.expires_at ?? null,
-    entitlementVersion: params.entitlement.entitlement_version ?? params.session.user.entitlement_version ?? 1,
+    course_slugs: [CEHV13_REQUIRED_COURSE],
+    iat: nowSec,
+    exp: effectiveExpSec,
+    enrollment_exp: enrollExpSec,
+    entitlement_version:
+      params.entitlement.entitlement_version ?? params.session.user.entitlement_version ?? 1,
   };
 
-  const hmacKey = await crypto.subtle.importKey(
-    'raw',
-    new TextEncoder().encode(cfg.sessionSecret),
-    { name: 'HMAC', hash: 'SHA-256' },
-    false,
-    ['sign']
+  const enc = new TextEncoder();
+  const headerSeg = base64UrlEncode(
+    enc.encode(JSON.stringify({ alg: 'ES256', typ: 'cb-offline-lease+jwt', kid: keyBundle.kid }))
   );
+  const payloadSeg = base64UrlEncode(enc.encode(JSON.stringify(claims)));
+  const signingInput = `${headerSeg}.${payloadSeg}`;
+
   const sigBuf = await crypto.subtle.sign(
-    'HMAC',
-    hmacKey,
-    new TextEncoder().encode(JSON.stringify(unsigned))
+    { name: 'ECDSA', hash: 'SHA-256' },
+    keyBundle.privateKey,
+    enc.encode(signingInput)
   );
+  const token = `${signingInput}.${base64UrlEncode(new Uint8Array(sigBuf))}`;
 
   return {
-    ...unsigned,
-    signature: base64UrlEncode(new Uint8Array(sigBuf)),
+    token,
+    publicJwk: keyBundle.publicJwk,
+    claims,
   };
 }

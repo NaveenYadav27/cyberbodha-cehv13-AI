@@ -1,4 +1,5 @@
 import {
+  CEHV13_REQUIRED_COURSE,
   resolveEthicalAuthConfig,
   resolveEthicalSession,
   verifyCehEntitlementLive,
@@ -18,13 +19,15 @@ const PUBLIC_PATHS = new Set([
   '/auth/logout',
   '/api/health',
   '/api/auth/session',
+  '/api/auth/lease-key',
 ]);
 
 /**
  * Cloudflare Pages Edge Access Control Middleware.
  *
  * Enforces OIDC authentication and live CEH v13 AI course entitlement verification
- * BEFORE serving protected HTML, JS bundles, curriculum assets, downloads, or APIs.
+ * (`ceh-v13-ai-ethical-hacking` ONLY) BEFORE serving protected HTML, JS bundles,
+ * curriculum assets, downloads, or APIs.
  * Never relies on React route guards or localStorage as security controls.
  */
 export async function handleEthicalEdgeMiddleware(
@@ -91,7 +94,7 @@ export async function handleEthicalEdgeMiddleware(
           error: 'forbidden',
           code: 'ENTITLEMENT_DENIED',
           reason: entitlement.reason,
-          requiredCourses: ['ceh-v13-ai-ethical-hacking', 'vapt-professional'],
+          requiredCourses: [CEHV13_REQUIRED_COURSE],
           expiresAt: entitlement.expires_at ?? null,
           revokedAt: entitlement.revoked_at ?? null,
           revokedReason: entitlement.revoked_reason ?? null,

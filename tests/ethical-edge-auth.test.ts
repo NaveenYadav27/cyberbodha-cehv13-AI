@@ -1,22 +1,29 @@
 import { describe, it, expect, beforeEach } from 'vitest';
 import {
   base64UrlEncode,
+  CEHV13_REQUIRED_COURSE,
   clearEthicalJwksCache,
   type EthicalKvLike,
   type EthicalPagesEnv,
+  type OfflineLeaseClaims,
+  type PublicEcJwk,
 } from '../functions/_lib/auth.ts';
 import { handleEthicalEdgeMiddleware } from '../functions/_middleware.ts';
 import { handleEthicalLogin } from '../functions/auth/login.ts';
 import { handleEthicalCallback } from '../functions/auth/callback.ts';
 import { handleEthicalLogout } from '../functions/auth/logout.ts';
 import { handleEthicalSessionStatus } from '../functions/api/auth/session.ts';
+import { handleLeasePublicKey } from '../functions/api/auth/lease-key.ts';
 import { handleEthicalProgressRequest } from '../functions/api/progress.ts';
 import {
-  evaluateOfflineLease,
+  clearStoredOfflineLeaseBundle,
+  loadStoredOfflineLeaseBundle,
   probeEthicalSession,
-  saveStoredOfflineLease,
-  type BoundedOfflineLease,
+  saveStoredOfflineLeaseBundle,
+  verifyOfflineLeaseToken,
 } from '../src/lib/ecosystemAuth.ts';
+import { loadStudentState, saveStudentState } from '../src/storage/db.ts';
+import type { StudentState } from '../src/types/app.ts';
 import { SUPPLEMENTARY_CURRICULUM_NODES } from '../src/data/curriculum.ts';
 import { LABS_CATALOG } from '../src/data/labsData.ts';
 import { KNOWLEDGE_QUESTIONS } from '../src/data/assessmentData.ts';
@@ -32,10 +39,22 @@ async function createSigner(kid = 'eth-test-key-1') {
     kid,
     alg: 'ES256',
     use: 'sig',
+  } as PublicEcJwk;
+  const privJwk = {
+    ...(await crypto.subtle.exportKey('jwk', pair.privateKey)),
+    kid,
+    alg: 'ES256',
+    use: 'sig',
   };
-  async function sign(payload: Record<string, unknown>): Promise<string> {
+  async function sign(
+    payload: Record<string, unknown>,
+    typ = 'at+jwt',
+    headerOverrides: Record<string, unknown> = {}
+  ): Promise<string> {
     const enc = new TextEncoder();
-    const h = base64UrlEncode(enc.encode(JSON.stringify({ alg: 'ES256', typ: 'at+jwt', kid })));
+    const h = base64UrlEncode(
+      enc.encode(JSON.stringify({ alg: 'ES256', typ, kid, ...headerOverrides }))
+    );
     const p = base64UrlEncode(enc.encode(JSON.stringify(payload)));
     const s = await crypto.subtle.sign(
       { name: 'ECDSA', hash: 'SHA-256' },
@@ -44,7 +63,7 @@ async function createSigner(kid = 'eth-test-key-1') {
     );
     return `${h}.${p}.${base64UrlEncode(new Uint8Array(s))}`;
   }
-  return { pubJwk, sign };
+  return { pubJwk, privJwk, sign };
 }
 
 function getCookiePair(res: Response, name: string): string {
@@ -71,9 +90,10 @@ function createMemoryKv(): EthicalKvLike & { store: Map<string, string> } {
   };
 }
 
-describe('Ethical Academy (CEH v13 AI) — Edge OIDC, Entitlements, Offline Lease & Progress Sync', () => {
+describe('Ethical Academy (CEH v13 AI) — Edge OIDC, Course Isolation, ES256 Offline Lease & Progress Sync', () => {
   let signer: Awaited<ReturnType<typeof createSigner>>;
   let rogueSigner: Awaited<ReturnType<typeof createSigner>>;
+  let leaseKeySigner: Awaited<ReturnType<typeof createSigner>>;
   let kv: ReturnType<typeof createMemoryKv>;
   let env: EthicalPagesEnv;
 
@@ -88,6 +108,7 @@ describe('Ethical Academy (CEH v13 AI) — Edge OIDC, Entitlements, Offline Leas
       activeCourses: string[];
       expiresAt?: string | null;
       revokedReason?: string | null;
+      bypassRole?: string;
     }
   >();
   const authCodes = new Map<string, { sub: string; nonce: string }>();
@@ -116,6 +137,7 @@ describe('Ethical Academy (CEH v13 AI) — Edge OIDC, Entitlements, Offline Leas
           iss: 'https://auth.cyberbodha.com',
           sub: pending.sub,
           aud: 'ethicalacademy',
+          client_id: 'ethicalacademy',
           iat: now,
           exp: now + 600,
           email: u.email,
@@ -124,17 +146,20 @@ describe('Ethical Academy (CEH v13 AI) — Edge OIDC, Entitlements, Offline Leas
           entitlement_version: 2,
           token_use: 'access',
         });
-        const idToken = await signer.sign({
-          iss: 'https://auth.cyberbodha.com',
-          sub: pending.sub,
-          aud: 'ethicalacademy',
-          iat: now,
-          exp: now + 600,
-          nonce: pending.nonce,
-          email: u.email,
-          name: u.name,
-          roles: u.roles,
-        });
+        const idToken = await signer.sign(
+          {
+            iss: 'https://auth.cyberbodha.com',
+            sub: pending.sub,
+            aud: 'ethicalacademy',
+            iat: now,
+            exp: now + 600,
+            nonce: pending.nonce,
+            email: u.email,
+            name: u.name,
+            roles: u.roles,
+          },
+          'JWT'
+        );
         return new Response(
           JSON.stringify({
             token_type: 'Bearer',
@@ -151,7 +176,13 @@ describe('Ethical Academy (CEH v13 AI) — Edge OIDC, Entitlements, Offline Leas
         if (headers.get('x-service-key') !== 'eth-svc-key') {
           return new Response(JSON.stringify({ error: 'unauthorized_service' }), { status: 401 });
         }
-        const payload = JSON.parse(String(init?.body || '{}')) as { subject: string };
+        const payload = JSON.parse(String(init?.body || '{}')) as {
+          subject: string;
+          course_slug?: string;
+        };
+        // Verify Ethical Academy requests the EXACT CEHv13 AI course slug (never VAPT)
+        expect(payload.course_slug).toBe(CEHV13_REQUIRED_COURSE);
+
         const u = userStates.get(payload.subject);
         if (!u) {
           return new Response(JSON.stringify({ authorized: false, reason: 'user_not_found', active_courses: [] }), {
@@ -163,9 +194,10 @@ describe('Ethical Academy (CEH v13 AI) — Edge OIDC, Entitlements, Offline Leas
             authorized: u.authorized,
             reason: u.reason,
             active_courses: u.activeCourses,
-            matched_courses: u.authorized ? ['ceh-v13-ai-ethical-hacking'] : [],
+            matched_courses: u.authorized ? [CEHV13_REQUIRED_COURSE] : [],
             expires_at: u.expiresAt ?? null,
             revoked_reason: u.revokedReason ?? null,
+            bypass_role: u.bypassRole,
             entitlement_version: 2,
           }),
           { status: 200 }
@@ -213,6 +245,7 @@ describe('Ethical Academy (CEH v13 AI) — Edge OIDC, Entitlements, Offline Leas
     clearEthicalJwksCache();
     signer = await createSigner('eth-test-key-1');
     rogueSigner = await createSigner('eth-test-key-1');
+    leaseKeySigner = await createSigner('cb-ceh-lease-es256-test');
     kv = createMemoryKv();
     userStates.clear();
     authCodes.clear();
@@ -222,18 +255,44 @@ describe('Ethical Academy (CEH v13 AI) — Edge OIDC, Entitlements, Offline Leas
       AUTH_CLIENT_SECRET: 'eth-client-secret',
       AUTH_SESSION_SECRET: 'ethical-academy-session-secret-32-bytes-minimum',
       AUTH_SERVICE_KEY: 'eth-svc-key',
+      OFFLINE_LEASE_SIGNING_PRIVATE_JWK: JSON.stringify(leaseKeySigner.privJwk),
       OFFLINE_LEASE_MAX_HOURS: '24',
       ETHICAL_PROGRESS_KV: kv,
     };
   });
 
-  it('1. Preserves existing CEH v13 AI modules, 9 guided labs, and knowledge assessment catalogs', () => {
+  it('1. Preserves existing CEH v13 AI modules, 9 guided labs, assessments, and student IndexedDB/localStorage progress', async () => {
     expect(SUPPLEMENTARY_CURRICULUM_NODES.length).toBeGreaterThan(0);
     expect(LABS_CATALOG).toHaveLength(9);
     expect(KNOWLEDGE_QUESTIONS).toHaveLength(10);
+
+    // Verify existing student state persistence remains intact and isolated from offline lease clearing
+    const memStorage = new Map<string, string>();
+    (globalThis as Record<string, unknown>).localStorage = {
+      getItem: (k: string) => memStorage.get(k) ?? null,
+      setItem: (k: string, v: string) => memStorage.set(k, v),
+      removeItem: (k: string) => memStorage.delete(k),
+    };
+
+    const sampleProgress = {
+      studentName: 'Existing CEH Learner',
+      activeRoute: 'labs',
+      completedLabs: ['lab-01', 'lab-02'],
+    } as unknown as StudentState;
+
+    const saved = await saveStudentState(sampleProgress);
+    expect(saved.ok).toBe(true);
+
+    // Clearing the offline auth lease MUST NOT touch or delete student progress data
+    clearStoredOfflineLeaseBundle();
+
+    const loaded = await loadStudentState();
+    expect(loaded.state).not.toBeNull();
+    expect((loaded.state as unknown as { studentName: string }).studentName).toBe('Existing CEH Learner');
+    expect((loaded.state as unknown as { completedLabs: string[] }).completedLabs).toEqual(['lab-01', 'lab-02']);
   });
 
-  it('2. Blocks direct URL/asset/API bypass at Cloudflare Edge when unauthenticated or holding forged/wrong-aud tokens', async () => {
+  it('2. Blocks direct URL/asset/API bypass and cross-academy / ID-for-access token substitution at Cloudflare Edge', async () => {
     const fetcher = createMockFetcher();
     let nextCalled = false;
     const next = async () => {
@@ -257,8 +316,9 @@ describe('Ethical Academy (CEH v13 AI) — Edge OIDC, Entitlements, Offline Leas
     expect(unauthAsset.status).toBe(401);
     expect(nextCalled).toBe(false);
 
-    // Forged ES256 signature & wrong audience rejected (401)
     const now = Math.floor(Date.now() / 1000);
+
+    // Forged ES256 signature -> 401
     const forgedToken = await rogueSigner.sign({
       iss: 'https://auth.cyberbodha.com',
       sub: 'hacker',
@@ -280,7 +340,8 @@ describe('Ethical Academy (CEH v13 AI) — Edge OIDC, Entitlements, Offline Leas
     );
     expect(rForged.status).toBe(401);
 
-    const wrongAudToken = await signer.sign({
+    // Cross-academy substitution: socacademy token -> 401
+    const socAudToken = await signer.sign({
       iss: 'https://auth.cyberbodha.com',
       sub: 'soc-user',
       aud: 'socacademy',
@@ -289,20 +350,66 @@ describe('Ethical Academy (CEH v13 AI) — Edge OIDC, Entitlements, Offline Leas
       roles: ['student'],
       token_use: 'access',
     });
-    const rWrongAud = await handleEthicalEdgeMiddleware(
+    const rSocAud = await handleEthicalEdgeMiddleware(
       {
         request: new Request('https://ethicalacademy.cyberbodha.com/api/progress', {
-          headers: { authorization: `Bearer ${wrongAudToken}` },
+          headers: { authorization: `Bearer ${socAudToken}` },
         }),
         env,
         next,
       },
       fetcher
     );
-    expect(rWrongAud.status).toBe(401);
+    expect(rSocAud.status).toBe(401);
+
+    // Cross-academy substitution: cyberbodha-website token -> 401
+    const webAudToken = await signer.sign({
+      iss: 'https://auth.cyberbodha.com',
+      sub: 'web-user',
+      aud: 'cyberbodha-website',
+      iat: now,
+      exp: now + 600,
+      roles: ['student'],
+      token_use: 'access',
+    });
+    const rWebAud = await handleEthicalEdgeMiddleware(
+      {
+        request: new Request('https://ethicalacademy.cyberbodha.com/api/progress', {
+          headers: { authorization: `Bearer ${webAudToken}` },
+        }),
+        env,
+        next,
+      },
+      fetcher
+    );
+    expect(rWebAud.status).toBe(401);
+
+    // ID token substituted as Bearer access token -> 401
+    const idTokenAsBearer = await signer.sign(
+      {
+        iss: 'https://auth.cyberbodha.com',
+        sub: 'stu-id-only',
+        aud: 'ethicalacademy',
+        iat: now,
+        exp: now + 600,
+        nonce: 'abc',
+      },
+      'JWT'
+    );
+    const rIdToken = await handleEthicalEdgeMiddleware(
+      {
+        request: new Request('https://ethicalacademy.cyberbodha.com/api/progress', {
+          headers: { authorization: `Bearer ${idTokenAsBearer}` },
+        }),
+        env,
+        next,
+      },
+      fetcher
+    );
+    expect(rIdToken.status).toBe(401);
   });
 
-  it('3. Allows authorized CEHv13 AI student, denies SOC-only/expired/revoked students, and enforces online progress isolation', async () => {
+  it('3. Enforces exact ceh-v13-ai-ethical-hacking course isolation (denies VAPT-only and SOC-only with HTTP 403), expiry, revocation, and progress isolation', async () => {
     const fetcher = createMockFetcher();
     userStates.set('stu-ceh-1', {
       email: 'ceh1@cyberbodha.com',
@@ -310,7 +417,7 @@ describe('Ethical Academy (CEH v13 AI) — Edge OIDC, Entitlements, Offline Leas
       roles: ['student'],
       authorized: true,
       reason: 'active',
-      activeCourses: ['ceh-v13-ai-ethical-hacking'],
+      activeCourses: [CEHV13_REQUIRED_COURSE],
       expiresAt: '2028-01-01T00:00:00.000Z',
     });
     userStates.set('stu-ceh-2', {
@@ -319,7 +426,24 @@ describe('Ethical Academy (CEH v13 AI) — Edge OIDC, Entitlements, Offline Leas
       roles: ['student'],
       authorized: true,
       reason: 'active',
-      activeCourses: ['ceh-v13-ai-ethical-hacking'],
+      activeCourses: [CEHV13_REQUIRED_COURSE],
+    });
+    userStates.set('stu-vapt-only', {
+      email: 'vaptonly@cyberbodha.com',
+      name: 'VAPT Only Student',
+      roles: ['student'],
+      authorized: false,
+      reason: 'not_enrolled',
+      activeCourses: ['vapt-professional'],
+    });
+    // Defense-in-depth test: even if an upstream response falsely returned authorized=true without ceh-v13-ai-ethical-hacking
+    userStates.set('stu-vapt-defense', {
+      email: 'vaptdef@cyberbodha.com',
+      name: 'VAPT Defense Check',
+      roles: ['student'],
+      authorized: true,
+      reason: 'active',
+      activeCourses: ['vapt-professional'],
     });
     userStates.set('stu-soc-only', {
       email: 'soconly@cyberbodha.com',
@@ -332,6 +456,8 @@ describe('Ethical Academy (CEH v13 AI) — Edge OIDC, Entitlements, Offline Leas
 
     const ceh1Cookie = await loginStudent('stu-ceh-1');
     const ceh2Cookie = await loginStudent('stu-ceh-2');
+    const vaptCookie = await loginStudent('stu-vapt-only');
+    const vaptDefenseCookie = await loginStudent('stu-vapt-defense');
     const socCookie = await loginStudent('stu-soc-only');
 
     // Valid CEHv13 AI student loads app via Edge middleware
@@ -345,6 +471,52 @@ describe('Ethical Academy (CEH v13 AI) — Edge OIDC, Entitlements, Offline Leas
     );
     expect(okRes.status).toBe(200);
     expect(await okRes.text()).toContain('CEH_APP_OK');
+
+    // VAPT-only student is STRICTLY DENIED HTTP 403 on HTML, API, and session
+    let vaptNextCalled = false;
+    const vaptHtml = await handleEthicalEdgeMiddleware(
+      {
+        request: new Request('https://ethicalacademy.cyberbodha.com/', { headers: { cookie: vaptCookie } }),
+        env,
+        next: async () => {
+          vaptNextCalled = true;
+          return new Response('SHOULD_NOT_SERVE', { status: 200 });
+        },
+      },
+      fetcher
+    );
+    expect(vaptHtml.status).toBe(403);
+    expect(vaptNextCalled).toBe(false);
+
+    const vaptApi = await handleEthicalProgressRequest(
+      new Request('https://ethicalacademy.cyberbodha.com/api/progress', { headers: { cookie: vaptCookie } }),
+      env,
+      fetcher
+    );
+    expect(vaptApi.status).toBe(403);
+
+    const vaptSess = await handleEthicalSessionStatus(
+      new Request('https://ethicalacademy.cyberbodha.com/api/auth/session', { headers: { cookie: vaptCookie } }),
+      env,
+      fetcher
+    );
+    const vaptSessJson = (await vaptSess.json()) as { authorized: boolean; offlineLeaseToken: string | null };
+    expect(vaptSessJson.authorized).toBe(false);
+    expect(vaptSessJson.offlineLeaseToken).toBeNull();
+
+    // Defense-in-depth: VAPT-only active_courses cannot bypass exact course check
+    const vaptDefenseRes = await handleEthicalEdgeMiddleware(
+      {
+        request: new Request('https://ethicalacademy.cyberbodha.com/api/progress', {
+          headers: { cookie: vaptDefenseCookie },
+        }),
+        env,
+        next: async () => new Response('OK', { status: 200 }),
+      },
+      fetcher
+    );
+    expect(vaptDefenseRes.status).toBe(403);
+    expect(((await vaptDefenseRes.json()) as { reason: string }).reason).toBe('course_scope_mismatch');
 
     // SOC-only student is DENIED at Edge (403, app never served)
     let socNextCalled = false;
@@ -438,7 +610,7 @@ describe('Ethical Academy (CEH v13 AI) — Edge OIDC, Entitlements, Offline Leas
     expect(logoutRes.headers.get('location')).toContain('https://auth.cyberbodha.com/oauth/logout');
   });
 
-  it('4. Enforces bounded offline authorization lease lifecycle (active -> expired -> cleared on online revocation)', async () => {
+  it('4. Cryptographically verifies ES256 asymmetric offline leases and rejects forged, modified, wrong-course, malformed, and expired leases', async () => {
     const fetcher = createMockFetcher();
     userStates.set('stu-offline', {
       email: 'offline@cyberbodha.com',
@@ -446,12 +618,21 @@ describe('Ethical Academy (CEH v13 AI) — Edge OIDC, Entitlements, Offline Leas
       roles: ['student'],
       authorized: true,
       reason: 'active',
-      activeCourses: ['ceh-v13-ai-ethical-hacking'],
+      activeCourses: [CEHV13_REQUIRED_COURSE],
       expiresAt: '2028-01-01T00:00:00.000Z',
     });
     const cookie = await loginStudent('stu-offline');
 
-    // Online session mints a bounded offline lease (<= 24h)
+    // Public key endpoint exposes ONLY public JWK (never private `d`)
+    const keyRes = await handleLeasePublicKey(env);
+    expect(keyRes.status).toBe(200);
+    const keyJson = (await keyRes.json()) as { keys: Array<Record<string, unknown>> };
+    expect(keyJson.keys).toHaveLength(1);
+    expect(keyJson.keys[0]!.kty).toBe('EC');
+    expect(keyJson.keys[0]!.crv).toBe('P-256');
+    expect(keyJson.keys[0]!.d).toBeUndefined();
+
+    // Online session mints an ES256 asymmetric signed offline lease
     const sessRes = await handleEthicalSessionStatus(
       new Request('https://ethicalacademy.cyberbodha.com/api/auth/session', { headers: { cookie } }),
       env,
@@ -460,29 +641,112 @@ describe('Ethical Academy (CEH v13 AI) — Edge OIDC, Entitlements, Offline Leas
     expect(sessRes.status).toBe(200);
     const sessJson = (await sessRes.json()) as {
       authorized: boolean;
-      offlineLease: BoundedOfflineLease;
+      offlineLeaseToken: string;
+      offlineLeasePublicJwk: PublicEcJwk;
+      offlineLease: OfflineLeaseClaims;
     };
     expect(sessJson.authorized).toBe(true);
-    expect(sessJson.offlineLease).toBeTruthy();
+    expect(typeof sessJson.offlineLeaseToken).toBe('string');
+    expect(sessJson.offlineLeasePublicJwk.kid).toBe('cb-ceh-lease-es256-test');
+    expect((sessJson.offlineLeasePublicJwk as unknown as Record<string, unknown>).d).toBeUndefined();
+    expect(sessJson.offlineLease.course_slugs).toEqual([CEHV13_REQUIRED_COURSE]);
 
-    // Valid lease permits disconnected learning before leaseExpiresAt
-    const lease = sessJson.offlineLease;
-    expect(evaluateOfflineLease(lease, Date.now()).valid).toBe(true);
+    const { offlineLeaseToken: validToken, offlineLeasePublicJwk: pubJwk, offlineLease: claims } = sessJson;
 
-    // Expired lease (> 25 hours later) is denied offline
-    const futureMs = Date.now() + 25 * 3600 * 1000;
-    expect(evaluateOfflineLease(lease, futureMs)).toEqual({ valid: false, reason: 'lease_expired' });
+    // (a) Valid ES256 lease passes full cryptographic + claims check
+    const validCheck = await verifyOfflineLeaseToken(validToken, pubJwk, CEHV13_REQUIRED_COURSE, Date.now());
+    expect(validCheck.valid).toBe(true);
+    if (validCheck.valid) {
+      expect(validCheck.claims.sub).toBe('stu-offline');
+      expect(validCheck.claims.entitlement_version).toBe(2);
+    }
 
-    // Simulate browser localStorage clearing on online revocation
+    // (b) Forged lease signed by attacker key with identical kid is REJECTED
+    const rogueLeaseSigner = await createSigner(pubJwk.kid);
+    const forgedLease = await rogueLeaseSigner.sign(claims as unknown as Record<string, unknown>, 'cb-offline-lease+jwt');
+    const forgedCheck = await verifyOfflineLeaseToken(forgedLease, pubJwk, CEHV13_REQUIRED_COURSE, Date.now());
+    expect(forgedCheck).toEqual({ valid: false, reason: 'invalid_signature' });
+
+    // (c) Modified lease expiry (`exp` tampered in payload without private key) is REJECTED
+    const [hdr, , sig] = validToken.split('.');
+    const tamperedExpPayload = base64UrlEncode(
+      new TextEncoder().encode(JSON.stringify({ ...claims, exp: claims.exp + 365 * 86400 }))
+    );
+    const tamperedExpToken = `${hdr}.${tamperedExpPayload}.${sig}`;
+    const tamperedExpCheck = await verifyOfflineLeaseToken(tamperedExpToken, pubJwk, CEHV13_REQUIRED_COURSE, Date.now());
+    expect(tamperedExpCheck).toEqual({ valid: false, reason: 'invalid_signature' });
+
+    // (d) Valid server signature carrying wrong course (`vapt-professional`) is REJECTED for CEHv13 AI
+    const vaptSignedLease = await leaseKeySigner.sign(
+      { ...claims, course_slugs: ['vapt-professional'] },
+      'cb-offline-lease+jwt'
+    );
+    const wrongCourseCheck = await verifyOfflineLeaseToken(vaptSignedLease, pubJwk, CEHV13_REQUIRED_COURSE, Date.now());
+    expect(wrongCourseCheck).toEqual({ valid: false, reason: 'wrong_course' });
+
+    // (e) Malformed lease is REJECTED
+    expect(await verifyOfflineLeaseToken('not-a-jwt', pubJwk)).toEqual({
+      valid: false,
+      reason: 'malformed_lease',
+    });
+
+    // (f) Disconnected offline lease expiry (> 25 hours later) is REJECTED
+    const expiredCheck = await verifyOfflineLeaseToken(
+      validToken,
+      pubJwk,
+      CEHV13_REQUIRED_COURSE,
+      Date.now() + 25 * 3600 * 1000
+    );
+    expect(expiredCheck.valid).toBe(false);
+    expect(expiredCheck.reason).toBe('lease_expired');
+
+    // (g) Expired enrollment (`enrollment_exp <= now`) is REJECTED
+    const nowSec = Math.floor(Date.now() / 1000);
+    const enrollExpiredLease = await leaseKeySigner.sign(
+      { ...claims, iat: nowSec - 7200, exp: nowSec + 3600, enrollment_exp: nowSec - 60 },
+      'cb-offline-lease+jwt'
+    );
+    const enrollExpCheck = await verifyOfflineLeaseToken(enrollExpiredLease, pubJwk, CEHV13_REQUIRED_COURSE, Date.now());
+    expect(enrollExpCheck.valid).toBe(false);
+    expect(enrollExpCheck.reason).toBe('enrollment_expired');
+
+    // (h) Private JWK accidentally passed to client verifier is REJECTED
+    const privJwkCheck = await verifyOfflineLeaseToken(
+      validToken,
+      leaseKeySigner.privJwk as unknown as PublicEcJwk
+    );
+    expect(privJwkCheck).toEqual({ valid: false, reason: 'invalid_public_key' });
+
+    // (i) Browser localStorage lifecycle: offline valid -> offline tampered rejected -> online revocation purges lease
     const memStorage = new Map<string, string>();
     (globalThis as Record<string, unknown>).localStorage = {
       getItem: (k: string) => memStorage.get(k) ?? null,
       setItem: (k: string, v: string) => memStorage.set(k, v),
       removeItem: (k: string) => memStorage.delete(k),
     };
-    saveStoredOfflineLease(lease);
-    expect(memStorage.size).toBe(1);
 
+    saveStoredOfflineLeaseBundle(validToken, pubJwk);
+    expect(loadStoredOfflineLeaseBundle().token).toBe(validToken);
+
+    // Offline probe with valid ES256 lease -> offline_leased
+    const offlineOk = await probeEthicalSession(async () => {
+      throw new TypeError('Failed to fetch');
+    });
+    expect(offlineOk.mode).toBe('offline_leased');
+    expect(offlineOk.authorized).toBe(true);
+    expect(offlineOk.user?.sub).toBe('stu-offline');
+
+    // Offline probe after localStorage tampering -> offline_lease_expired (invalid_signature)
+    saveStoredOfflineLeaseBundle(tamperedExpToken, pubJwk);
+    const offlineTampered = await probeEthicalSession(async () => {
+      throw new TypeError('Failed to fetch');
+    });
+    expect(offlineTampered.mode).toBe('offline_lease_expired');
+    expect(offlineTampered.authorized).toBe(false);
+    expect(offlineTampered.reason).toBe('invalid_signature');
+
+    // Online revocation immediately purges cached lease & public JWK
+    saveStoredOfflineLeaseBundle(validToken, pubJwk);
     const deniedProbe = await probeEthicalSession(async () =>
       new Response(
         JSON.stringify({
@@ -491,6 +755,8 @@ describe('Ethical Academy (CEH v13 AI) — Edge OIDC, Entitlements, Offline Leas
           authorized: false,
           reason: 'revoked',
           user: { sub: 'stu-offline', email: 'offline@cyberbodha.com', name: 'Offline', roles: ['student'] },
+          offlineLeaseToken: null,
+          offlineLeasePublicJwk: null,
           offlineLease: null,
         }),
         { status: 200 }
@@ -498,6 +764,6 @@ describe('Ethical Academy (CEH v13 AI) — Edge OIDC, Entitlements, Offline Leas
     );
     expect(deniedProbe.mode).toBe('online_denied');
     expect(deniedProbe.authorized).toBe(false);
-    expect(memStorage.size).toBe(0);
+    expect(loadStoredOfflineLeaseBundle().token).toBeNull();
   });
 });

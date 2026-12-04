@@ -1,4 +1,5 @@
 import {
+  CEHV13_REQUIRED_COURSE,
   mintBoundedOfflineLease,
   resolveEthicalAuthConfig,
   resolveEthicalSession,
@@ -18,8 +19,11 @@ export async function handleEthicalSessionStatus(
         onlineProtectedMode: false,
         authenticated: false,
         authorized: true,
+        requiredCourse: CEHV13_REQUIRED_COURSE,
         reason: 'standalone_or_unconfigured',
         user: null,
+        offlineLeaseToken: null,
+        offlineLeasePublicJwk: null,
         offlineLease: null,
       }),
       { status: 200, headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' } }
@@ -40,8 +44,11 @@ export async function handleEthicalSessionStatus(
         onlineProtectedMode: true,
         authenticated: false,
         authorized: false,
+        requiredCourse: CEHV13_REQUIRED_COURSE,
         reason: 'unauthenticated',
         user: null,
+        offlineLeaseToken: null,
+        offlineLeasePublicJwk: null,
         offlineLease: null,
       }),
       { status: 200, headers }
@@ -49,8 +56,9 @@ export async function handleEthicalSessionStatus(
   }
 
   const entitlement = await verifyCehEntitlementLive(session.user.sub, env, fetcher);
-  const offlineLease = entitlement.authorized
-    ? await mintBoundedOfflineLease({ session, entitlement, env })
+  const origin = new URL(request.url).origin;
+  const leaseBundle = entitlement.authorized
+    ? await mintBoundedOfflineLease({ session, entitlement, env, issuer: origin })
     : null;
 
   return new Response(
@@ -58,15 +66,19 @@ export async function handleEthicalSessionStatus(
       onlineProtectedMode: true,
       authenticated: true,
       authorized: entitlement.authorized,
+      requiredCourse: CEHV13_REQUIRED_COURSE,
       reason: entitlement.reason,
       user: session.user,
       entitlement: {
+        requiredCourse: CEHV13_REQUIRED_COURSE,
         activeCourses: entitlement.active_courses,
         expiresAt: entitlement.expires_at ?? null,
         revokedAt: entitlement.revoked_at ?? null,
         revokedReason: entitlement.revoked_reason ?? null,
       },
-      offlineLease,
+      offlineLeaseToken: leaseBundle?.token ?? null,
+      offlineLeasePublicJwk: leaseBundle?.publicJwk ?? null,
+      offlineLease: leaseBundle?.claims ?? null,
     }),
     { status: 200, headers }
   );

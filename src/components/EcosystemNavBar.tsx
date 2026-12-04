@@ -160,7 +160,11 @@ export const EcosystemNavBar: React.FC = () => {
                 borderRadius: '999px',
                 padding: '2px 8px',
               }}
-              title={`Offline lease valid until ${session.lease?.leaseExpiresAt}`}
+              title={
+                session.lease
+                  ? `ES256-verified offline lease valid until ${new Date(session.lease.exp * 1000).toISOString()}`
+                  : 'ES256-verified offline lease active'
+              }
             >
               <WifiOff size={11} />
               <span>Offline Lease Active</span>
@@ -233,9 +237,13 @@ export const EcosystemNavBar: React.FC = () => {
         >
           <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
             <Lock size={14} />
-            <strong>Offline authorization lease expired.</strong> Reconnect to the internet to
-            re-verify your CEH v13 AI entitlement with <code>auth.cyberbodha.com</code> and sync
-            your IndexedDB progress.
+            <strong>
+              {session.reason === 'lease_expired' || session.reason === 'enrollment_expired'
+                ? 'Offline authorization lease expired.'
+                : 'Offline authorization lease invalid.'}
+            </strong>{' '}
+            Reconnect to the internet to re-verify your CEH v13 AI entitlement with{' '}
+            <code>auth.cyberbodha.com</code> and sync your IndexedDB progress.
           </span>
           <a
             href="/auth/login?returnTo=%2F"

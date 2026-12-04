@@ -8,7 +8,8 @@
     "build": "tsc -b && vite build",
     "build:standalone": "tsc -b && vite build --config vite.standalone.config.ts",
     "preview": "vite preview",
-    "test": "vitest run"
+    "test": "vitest run",
+    "keygen:lease": "node scripts/generate-lease-key.mjs"
   },
   "dependencies": {
     "lucide-react": "^0.511.0",
