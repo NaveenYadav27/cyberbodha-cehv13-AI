@@ -25,6 +25,7 @@ import {
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { NavRoute } from '../types/app';
+import { EcosystemNavBar } from './EcosystemNavBar';
 
 interface NavDef {
   id: NavRoute;
@@ -158,6 +159,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
 
   return (
     <div className="cb-shell">
+      <EcosystemNavBar />
       <header className="cb-topbar">
         <div className="cb-topbar-left">
           <button

@@ -1,0 +1,513 @@
+/**
+ * Cloudflare Pages Functions edge authentication & CEHv13 AI entitlement module
+ * for ethicalacademy.cyberbodha.com (`cyberbodha-cehv13-AI`).
+ *
+ * Security invariants:
+ * - OIDC Authorization Code + mandatory PKCE (S256), state, and nonce.
+ * - Asymmetric ES256 JWT cryptographic verification against auth.cyberbodha.com JWKS.
+ * - Strictly host-only AES-256-GCM sealed HttpOnly cookies (NO Domain=.cyberbodha.com).
+ * - Live server-to-server entitlement verification (POST /api/v1/entitlements/verify)
+ *   for `ceh-v13-ai-ethical-hacking` (and `vapt-professional`) using X-Service-Key.
+ * - Bounded offline lease (max 24 hours, capped by enrollment expiry) for offline-first IndexedDB.
+ */
+
+export const ETHICAL_ACADEMY_COURSES = [
+  'ceh-v13-ai-ethical-hacking',
+  'vapt-professional',
+] as const;
+
+export interface EthicalKvLike {
+  get(key: string): Promise<string | null>;
+  put(key: string, value: string): Promise<void>;
+}
+
+export interface EthicalPagesEnv {
+  AUTH_ISSUER_URL?: string;
+  AUTH_CLIENT_ID?: string;
+  AUTH_CLIENT_SECRET?: string;
+  AUTH_SESSION_SECRET?: string;
+  AUTH_SERVICE_KEY?: string;
+  /** Optional max offline lease duration in hours (default 24, max 72) */
+  OFFLINE_LEASE_MAX_HOURS?: string;
+  /** Optional Cloudflare KV namespace for online student progress sync */
+  ETHICAL_PROGRESS_KV?: EthicalKvLike;
+}
+
+export interface SealedEthicalSession {
+  access_token: string;
+  refresh_token?: string;
+  expires_at: number;
+  user: {
+    sub: string;
+    email: string;
+    name: string;
+    roles: string[];
+    entitlement_version?: number;
+  };
+}
+
+export interface OidcTxState {
+  state: string;
+  nonce: string;
+  code_verifier: string;
+  return_to: string;
+  created_at: number;
+}
+
+export interface LiveEntitlementResult {
+  authorized: boolean;
+  reason: string;
+  active_courses: string[];
+  matched_courses?: string[];
+  expires_at?: string | null;
+  revoked_at?: string | null;
+  revoked_reason?: string | null;
+  bypass_role?: string;
+  entitlement_version?: number;
+}
+
+export interface OfflineLease {
+  subject: string;
+  email: string;
+  courseSlugs: string[];
+  issuedAt: string;
+  leaseExpiresAt: string;
+  enrollmentExpiresAt: string | null;
+  entitlementVersion: number;
+  signature: string;
+}
+
+interface PublicJwk extends JsonWebKey {
+  kid: string;
+  kty: string;
+  crv?: string;
+  x?: string;
+  y?: string;
+}
+
+const jwksCache = new Map<string, { fetchedAt: number; keys: PublicJwk[] }>();
+const JWKS_TTL_MS = 5 * 60 * 1000;
+
+export function clearEthicalJwksCache(): void {
+  jwksCache.clear();
+}
+
+export function resolveEthicalAuthConfig(env: EthicalPagesEnv) {
+  const issuerUrl = (env.AUTH_ISSUER_URL || '').trim().replace(/\/+$/, '');
+  const clientId = (env.AUTH_CLIENT_ID || 'ethicalacademy').trim();
+  const clientSecret = (env.AUTH_CLIENT_SECRET || '').trim();
+  const sessionSecret = (env.AUTH_SESSION_SECRET || '').trim();
+  const serviceKey = (env.AUTH_SERVICE_KEY || '').trim();
+  const maxLeaseHours = Math.min(Math.max(Number(env.OFFLINE_LEASE_MAX_HOURS || '24') || 24, 1), 72);
+
+  return {
+    configured: Boolean(issuerUrl && clientSecret && sessionSecret && serviceKey),
+    issuerUrl,
+    clientId,
+    clientSecret,
+    sessionSecret,
+    serviceKey,
+    maxLeaseHours,
+  };
+}
+
+export function base64UrlEncode(bytes: Uint8Array): string {
+  let binary = '';
+  for (let i = 0; i < bytes.length; i++) binary += String.fromCharCode(bytes[i]!);
+  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
+}
+
+export function base64UrlDecode(input: string): Uint8Array<ArrayBuffer> {
+  const padded = input.replace(/-/g, '+').replace(/_/g, '/') + '='.repeat((4 - (input.length % 4)) % 4);
+  const binary = atob(padded);
+  const out = new Uint8Array(new ArrayBuffer(binary.length));
+  for (let i = 0; i < binary.length; i++) out[i] = binary.charCodeAt(i);
+  return out;
+}
+
+export function randomToken(byteLength = 32): string {
+  const bytes = new Uint8Array(byteLength);
+  crypto.getRandomValues(bytes);
+  return base64UrlEncode(bytes);
+}
+
+export async function sha256Base64Url(input: string): Promise<string> {
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(input));
+  return base64UrlEncode(new Uint8Array(digest));
+}
+
+export function timingSafeEqual(a: string, b: string): boolean {
+  const enc = new TextEncoder();
+  const aBytes = enc.encode(a);
+  const bBytes = enc.encode(b);
+  const maxLen = Math.max(aBytes.length, bBytes.length);
+  let diff = aBytes.length ^ bBytes.length;
+  for (let i = 0; i < maxLen; i++) diff |= (aBytes[i] ?? 0) ^ (bBytes[i] ?? 0);
+  return diff === 0;
+}
+
+export function isHttpsUrl(request: Request): boolean {
+  return new URL(request.url).protocol === 'https:';
+}
+
+export function sessionCookieName(request: Request): string {
+  return isHttpsUrl(request) ? '__Host-cb_eth_session' : 'cb_eth_session';
+}
+
+export function txCookieName(request: Request): string {
+  return isHttpsUrl(request) ? '__Host-cb_eth_oidc_tx' : 'cb_eth_oidc_tx';
+}
+
+export function buildHostOnlyCookie(
+  request: Request,
+  name: string,
+  value: string,
+  maxAgeSeconds: number
+): string {
+  // Strictly host-only cookie (NO Domain= attribute)
+  const parts = [
+    `${name}=${encodeURIComponent(value)}`,
+    'Path=/',
+    'HttpOnly',
+    'SameSite=Lax',
+    `Max-Age=${Math.max(0, Math.floor(maxAgeSeconds))}`,
+  ];
+  if (isHttpsUrl(request)) parts.push('Secure');
+  return parts.join('; ');
+}
+
+export function parseCookies(request: Request): Record<string, string> {
+  const header = request.headers.get('cookie') || '';
+  const out: Record<string, string> = {};
+  for (const part of header.split(';')) {
+    const idx = part.indexOf('=');
+    if (idx <= 0) continue;
+    const key = part.slice(0, idx).trim();
+    const val = part.slice(idx + 1).trim();
+    try {
+      out[key] = decodeURIComponent(val);
+    } catch {
+      out[key] = val;
+    }
+  }
+  return out;
+}
+
+export function sanitizeReturnTo(raw: string | null): string {
+  if (!raw || !raw.startsWith('/') || raw.startsWith('//')) return '/';
+  return raw;
+}
+
+async function deriveAesKey(secret: string): Promise<CryptoKey> {
+  const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(secret));
+  return crypto.subtle.importKey('raw', hash, { name: 'AES-GCM' }, false, ['encrypt', 'decrypt']);
+}
+
+export async function sealJson<T>(data: T, secret: string): Promise<string> {
+  const key = await deriveAesKey(secret);
+  const iv = new Uint8Array(12);
+  crypto.getRandomValues(iv);
+  const plaintext = new TextEncoder().encode(JSON.stringify(data));
+  const ciphertext = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, plaintext);
+  return `${base64UrlEncode(iv)}.${base64UrlEncode(new Uint8Array(ciphertext))}`;
+}
+
+export async function unsealJson<T>(token: string, secret: string): Promise<T | null> {
+  const parts = token.split('.');
+  if (parts.length !== 2) return null;
+  try {
+    const iv = base64UrlDecode(parts[0]!);
+    const ciphertext = base64UrlDecode(parts[1]!);
+    const key = await deriveAesKey(secret);
+    const plaintext = await crypto.subtle.decrypt({ name: 'AES-GCM', iv }, key, ciphertext);
+    return JSON.parse(new TextDecoder().decode(plaintext)) as T;
+  } catch {
+    return null;
+  }
+}
+
+async function fetchJwks(issuerUrl: string, fetcher: typeof fetch, forceRefresh = false): Promise<PublicJwk[]> {
+  const cached = jwksCache.get(issuerUrl);
+  if (!forceRefresh && cached && Date.now() - cached.fetchedAt < JWKS_TTL_MS) {
+    return cached.keys;
+  }
+  const res = await fetcher(`${issuerUrl}/.well-known/jwks.json`, {
+    headers: { accept: 'application/json' },
+  });
+  if (!res.ok) throw new Error(`JWKS fetch failed (${res.status})`);
+  const body = (await res.json()) as { keys?: PublicJwk[] };
+  const keys = Array.isArray(body.keys) ? body.keys : [];
+  jwksCache.set(issuerUrl, { fetchedAt: Date.now(), keys });
+  return keys;
+}
+
+export async function verifyOidcJwt(
+  jwtToken: string,
+  issuerUrl: string,
+  expectedAud: string,
+  expectedTokenUse?: 'access' | 'id',
+  fetcher: typeof fetch = fetch
+): Promise<Record<string, unknown> | null> {
+  const segments = jwtToken.split('.');
+  if (segments.length !== 3) return null;
+  const [headerSeg, payloadSeg, sigSeg] = segments as [string, string, string];
+
+  let header: { alg?: string; kid?: string };
+  let payload: Record<string, unknown>;
+  try {
+    const dec = new TextDecoder();
+    header = JSON.parse(dec.decode(base64UrlDecode(headerSeg))) as { alg?: string; kid?: string };
+    payload = JSON.parse(dec.decode(base64UrlDecode(payloadSeg))) as Record<string, unknown>;
+  } catch {
+    return null;
+  }
+
+  if (header.alg !== 'ES256' || !header.kid) return null;
+
+  let keys: PublicJwk[];
+  try {
+    keys = await fetchJwks(issuerUrl, fetcher, false);
+  } catch {
+    return null;
+  }
+  let matched = keys.find((k) => k.kid === header.kid);
+  if (!matched) {
+    try {
+      keys = await fetchJwks(issuerUrl, fetcher, true);
+      matched = keys.find((k) => k.kid === header.kid);
+    } catch {
+      return null;
+    }
+  }
+  if (!matched) return null;
+
+  const publicKey = await crypto.subtle.importKey(
+    'jwk',
+    matched,
+    { name: 'ECDSA', namedCurve: 'P-256' },
+    false,
+    ['verify']
+  );
+  const sigValid = await crypto.subtle.verify(
+    { name: 'ECDSA', hash: 'SHA-256' },
+    publicKey,
+    base64UrlDecode(sigSeg),
+    new TextEncoder().encode(`${headerSeg}.${payloadSeg}`)
+  );
+  if (!sigValid) return null;
+
+  const nowSec = Math.floor(Date.now() / 1000);
+  if (payload['iss'] !== issuerUrl) return null;
+  if (payload['aud'] !== expectedAud) return null;
+  if (typeof payload['exp'] !== 'number' || payload['exp'] <= nowSec) return null;
+  if (typeof payload['sub'] !== 'string' || !payload['sub']) return null;
+  if (expectedTokenUse === 'access' && payload['token_use'] !== 'access') return null;
+
+  return payload;
+}
+
+export async function resolveEthicalSession(
+  request: Request,
+  env: EthicalPagesEnv,
+  fetcher: typeof fetch = fetch
+): Promise<{
+  session: SealedEthicalSession | null;
+  refreshedCookie?: string;
+  clearedCookie?: string;
+}> {
+  const cfg = resolveEthicalAuthConfig(env);
+  if (!cfg.configured) return { session: null };
+
+  // Also support direct Bearer ES256 access tokens for API verification/automation
+  const authHeader = request.headers.get('authorization');
+  if (authHeader?.startsWith('Bearer ')) {
+    const bearer = authHeader.slice(7).trim();
+    const verified = await verifyOidcJwt(bearer, cfg.issuerUrl, cfg.clientId, 'access', fetcher);
+    if (!verified || typeof verified['sub'] !== 'string') {
+      return { session: null };
+    }
+    return {
+      session: {
+        access_token: bearer,
+        expires_at: Number(verified['exp']) * 1000,
+        user: {
+          sub: verified['sub'],
+          email: String(verified['email'] || ''),
+          name: String(verified['name'] || ''),
+          roles: Array.isArray(verified['roles']) ? (verified['roles'] as string[]) : ['student'],
+          entitlement_version:
+            typeof verified['entitlement_version'] === 'number'
+              ? verified['entitlement_version']
+              : undefined,
+        },
+      },
+    };
+  }
+
+  const cookies = parseCookies(request);
+  const sealed = cookies[sessionCookieName(request)];
+  if (!sealed) return { session: null };
+
+  const session = await unsealJson<SealedEthicalSession>(sealed, cfg.sessionSecret);
+  if (!session) {
+    return {
+      session: null,
+      clearedCookie: buildHostOnlyCookie(request, sessionCookieName(request), '', 0),
+    };
+  }
+
+  // Verify access token signature & expiration
+  const verified = await verifyOidcJwt(session.access_token, cfg.issuerUrl, cfg.clientId, 'access', fetcher);
+  if (verified) {
+    return { session };
+  }
+
+  // Refresh if access token expired
+  if (!session.refresh_token) {
+    return {
+      session: null,
+      clearedCookie: buildHostOnlyCookie(request, sessionCookieName(request), '', 0),
+    };
+  }
+
+  const refreshRes = await fetcher(`${cfg.issuerUrl}/oauth/token`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({
+      grant_type: 'refresh_token',
+      client_id: cfg.clientId,
+      client_secret: cfg.clientSecret,
+      refresh_token: session.refresh_token,
+    }),
+  });
+
+  if (!refreshRes.ok) {
+    return {
+      session: null,
+      clearedCookie: buildHostOnlyCookie(request, sessionCookieName(request), '', 0),
+    };
+  }
+
+  const tokens = (await refreshRes.json()) as {
+    access_token: string;
+    refresh_token?: string;
+    expires_in?: number;
+  };
+  const nextClaims = await verifyOidcJwt(tokens.access_token, cfg.issuerUrl, cfg.clientId, 'access', fetcher);
+  if (!nextClaims || typeof nextClaims['sub'] !== 'string') {
+    return {
+      session: null,
+      clearedCookie: buildHostOnlyCookie(request, sessionCookieName(request), '', 0),
+    };
+  }
+
+  const nextSession: SealedEthicalSession = {
+    access_token: tokens.access_token,
+    refresh_token: tokens.refresh_token ?? session.refresh_token,
+    expires_at: Date.now() + (tokens.expires_in ?? 600) * 1000,
+    user: {
+      sub: nextClaims['sub'],
+      email: String(nextClaims['email'] || session.user.email),
+      name: String(nextClaims['name'] || session.user.name),
+      roles: Array.isArray(nextClaims['roles']) ? (nextClaims['roles'] as string[]) : session.user.roles,
+      entitlement_version:
+        typeof nextClaims['entitlement_version'] === 'number'
+          ? nextClaims['entitlement_version']
+          : session.user.entitlement_version,
+    },
+  };
+
+  const nextSealed = await sealJson(nextSession, cfg.sessionSecret);
+  return {
+    session: nextSession,
+    refreshedCookie: buildHostOnlyCookie(request, sessionCookieName(request), nextSealed, 7 * 24 * 3600),
+  };
+}
+
+export async function verifyCehEntitlementLive(
+  subject: string,
+  env: EthicalPagesEnv,
+  fetcher: typeof fetch = fetch
+): Promise<LiveEntitlementResult> {
+  const cfg = resolveEthicalAuthConfig(env);
+  if (!cfg.configured) {
+    return { authorized: false, reason: 'oidc_not_configured', active_courses: [] };
+  }
+
+  try {
+    const res = await fetcher(`${cfg.issuerUrl}/api/v1/entitlements/verify`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'x-service-key': cfg.serviceKey,
+      },
+      body: JSON.stringify({
+        subject,
+        course_slugs: [...ETHICAL_ACADEMY_COURSES],
+        allow_admin_bypass: true,
+        allow_instructor_bypass: true,
+      }),
+    });
+
+    if (!res.ok) {
+      return { authorized: false, reason: `verify_http_${res.status}`, active_courses: [] };
+    }
+
+    const data = (await res.json()) as LiveEntitlementResult;
+    return {
+      authorized: Boolean(data.authorized),
+      reason: data.reason || (data.authorized ? 'active' : 'denied'),
+      active_courses: Array.isArray(data.active_courses) ? data.active_courses : [],
+      matched_courses: data.matched_courses,
+      expires_at: data.expires_at ?? null,
+      revoked_at: data.revoked_at ?? null,
+      revoked_reason: data.revoked_reason ?? null,
+      bypass_role: data.bypass_role,
+      entitlement_version: data.entitlement_version,
+    };
+  } catch {
+    return { authorized: false, reason: 'entitlement_service_unavailable', active_courses: [] };
+  }
+}
+
+export async function mintBoundedOfflineLease(params: {
+  session: SealedEthicalSession;
+  entitlement: LiveEntitlementResult;
+  env: EthicalPagesEnv;
+}): Promise<OfflineLease> {
+  const cfg = resolveEthicalAuthConfig(params.env);
+  const nowMs = Date.now();
+  const maxLeaseMs = nowMs + cfg.maxLeaseHours * 3600 * 1000;
+  const enrollExpMs = params.entitlement.expires_at ? Date.parse(params.entitlement.expires_at) : NaN;
+  const effectiveExpMs = !Number.isNaN(enrollExpMs) ? Math.min(maxLeaseMs, enrollExpMs) : maxLeaseMs;
+
+  const unsigned = {
+    subject: params.session.user.sub,
+    email: params.session.user.email,
+    courseSlugs: params.entitlement.matched_courses?.length
+      ? params.entitlement.matched_courses
+      : [...ETHICAL_ACADEMY_COURSES],
+    issuedAt: new Date(nowMs).toISOString(),
+    leaseExpiresAt: new Date(Math.max(nowMs, effectiveExpMs)).toISOString(),
+    enrollmentExpiresAt: params.entitlement.expires_at ?? null,
+    entitlementVersion: params.entitlement.entitlement_version ?? params.session.user.entitlement_version ?? 1,
+  };
+
+  const hmacKey = await crypto.subtle.importKey(
+    'raw',
+    new TextEncoder().encode(cfg.sessionSecret),
+    { name: 'HMAC', hash: 'SHA-256' },
+    false,
+    ['sign']
+  );
+  const sigBuf = await crypto.subtle.sign(
+    'HMAC',
+    hmacKey,
+    new TextEncoder().encode(JSON.stringify(unsigned))
+  );
+
+  return {
+    ...unsigned,
+    signature: base64UrlEncode(new Uint8Array(sigBuf)),
+  };
+}
