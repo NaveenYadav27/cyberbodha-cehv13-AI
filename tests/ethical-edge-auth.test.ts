@@ -16,10 +16,11 @@ import { handleEthicalSessionStatus } from '../functions/api/auth/session.ts';
 import { handleLeasePublicKey } from '../functions/api/auth/lease-key.ts';
 import { handleEthicalProgressRequest } from '../functions/api/progress.ts';
 import {
-  clearStoredOfflineLeaseBundle,
-  loadStoredOfflineLeaseBundle,
+  clearStoredOfflineLeaseToken,
+  loadStoredOfflineLeaseToken,
+  parseTrustedOfflineLeasePublicKeys,
   probeEthicalSession,
-  saveStoredOfflineLeaseBundle,
+  saveStoredOfflineLeaseToken,
   verifyOfflineLeaseToken,
 } from '../src/lib/ecosystemAuth.ts';
 import { loadStudentState, saveStudentState } from '../src/storage/db.ts';
@@ -284,7 +285,7 @@ describe('Ethical Academy (CEH v13 AI) — Edge OIDC, Course Isolation, ES256 Of
     expect(saved.ok).toBe(true);
 
     // Clearing the offline auth lease MUST NOT touch or delete student progress data
-    clearStoredOfflineLeaseBundle();
+    clearStoredOfflineLeaseToken();
 
     const loaded = await loadStudentState();
     expect(loaded.state).not.toBeNull();
@@ -717,7 +718,7 @@ describe('Ethical Academy (CEH v13 AI) — Edge OIDC, Course Isolation, ES256 Of
     );
     expect(privJwkCheck).toEqual({ valid: false, reason: 'invalid_public_key' });
 
-    // (i) Browser localStorage lifecycle: offline valid -> offline tampered rejected -> online revocation purges lease
+    // (i) Browser localStorage lifecycle with build-pinned trusted keys (NEVER localStorage keys)
     const memStorage = new Map<string, string>();
     (globalThis as Record<string, unknown>).localStorage = {
       getItem: (k: string) => memStorage.get(k) ?? null,
@@ -725,45 +726,180 @@ describe('Ethical Academy (CEH v13 AI) — Edge OIDC, Course Isolation, ES256 Of
       removeItem: (k: string) => memStorage.delete(k),
     };
 
-    saveStoredOfflineLeaseBundle(validToken, pubJwk);
-    expect(loadStoredOfflineLeaseBundle().token).toBe(validToken);
+    saveStoredOfflineLeaseToken(validToken);
+    expect(loadStoredOfflineLeaseToken()).toBe(validToken);
+    // Confirm public key is NOT stored in localStorage
+    expect(memStorage.get('cb_ceh_offline_lease_pubjwk_v2')).toBeUndefined();
 
-    // Offline probe with valid ES256 lease -> offline_leased
-    const offlineOk = await probeEthicalSession(async () => {
-      throw new TypeError('Failed to fetch');
-    });
+    // Offline probe with valid ES256 lease against pinned trusted key -> offline_leased
+    const offlineOk = await probeEthicalSession(
+      async () => {
+        throw new TypeError('Failed to fetch');
+      },
+      { trustedPublicKeys: [pubJwk] }
+    );
     expect(offlineOk.mode).toBe('offline_leased');
     expect(offlineOk.authorized).toBe(true);
     expect(offlineOk.user?.sub).toBe('stu-offline');
 
-    // Offline probe after localStorage tampering -> offline_lease_expired (invalid_signature)
-    saveStoredOfflineLeaseBundle(tamperedExpToken, pubJwk);
-    const offlineTampered = await probeEthicalSession(async () => {
-      throw new TypeError('Failed to fetch');
-    });
+    // Offline probe after localStorage lease tampering -> offline_lease_expired (invalid_signature)
+    saveStoredOfflineLeaseToken(tamperedExpToken);
+    const offlineTampered = await probeEthicalSession(
+      async () => {
+        throw new TypeError('Failed to fetch');
+      },
+      { trustedPublicKeys: [pubJwk] }
+    );
     expect(offlineTampered.mode).toBe('offline_lease_expired');
     expect(offlineTampered.authorized).toBe(false);
     expect(offlineTampered.reason).toBe('invalid_signature');
 
-    // Online revocation immediately purges cached lease & public JWK
-    saveStoredOfflineLeaseBundle(validToken, pubJwk);
-    const deniedProbe = await probeEthicalSession(async () =>
-      new Response(
-        JSON.stringify({
-          onlineProtectedMode: true,
-          authenticated: true,
-          authorized: false,
-          reason: 'revoked',
-          user: { sub: 'stu-offline', email: 'offline@cyberbodha.com', name: 'Offline', roles: ['student'] },
-          offlineLeaseToken: null,
-          offlineLeasePublicJwk: null,
-          offlineLease: null,
-        }),
-        { status: 200 }
-      )
+    // Online revocation immediately purges cached lease token
+    saveStoredOfflineLeaseToken(validToken);
+    const deniedProbe = await probeEthicalSession(
+      async () =>
+        new Response(
+          JSON.stringify({
+            onlineProtectedMode: true,
+            authenticated: true,
+            authorized: false,
+            reason: 'revoked',
+            user: { sub: 'stu-offline', email: 'offline@cyberbodha.com', name: 'Offline', roles: ['student'] },
+            offlineLeaseToken: null,
+            offlineLease: null,
+          }),
+          { status: 200 }
+        ),
+      { trustedPublicKeys: [pubJwk] }
     );
     expect(deniedProbe.mode).toBe('online_denied');
     expect(deniedProbe.authorized).toBe(false);
-    expect(loadStoredOfflineLeaseBundle().token).toBeNull();
+    expect(loadStoredOfflineLeaseToken()).toBeNull();
+  });
+
+  it('5. Rejects attacker-substituted localStorage lease + public key, supports controlled kid rotation, and fails closed without pinned keys', async () => {
+    const trustedOld = await createSigner('cb-ceh-lease-2026-v1');
+    const trustedNew = await createSigner('cb-ceh-lease-2026-v2');
+    const attackerNewKid = await createSigner('attacker-evil-kid');
+    const attackerSameKid = await createSigner('cb-ceh-lease-2026-v1');
+
+    const nowSec = Math.floor(Date.now() / 1000);
+    const baseClaims: OfflineLeaseClaims = {
+      iss: 'https://ethicalacademy.cyberbodha.com',
+      aud: 'cyberbodha-cehv13-offline',
+      sub: 'stu-offline-rot',
+      email: 'rot@cyberbodha.com',
+      course_slugs: [CEHV13_REQUIRED_COURSE],
+      iat: nowSec - 60,
+      exp: nowSec + 3600,
+      enrollment_exp: nowSec + 86400 * 30,
+      entitlement_version: 3,
+    };
+
+    const memStorage = new Map<string, string>();
+    (globalThis as Record<string, unknown>).localStorage = {
+      getItem: (k: string) => memStorage.get(k) ?? null,
+      setItem: (k: string, v: string) => memStorage.set(k, v),
+      removeItem: (k: string) => memStorage.delete(k),
+    };
+
+    // Preserve existing student progress to verify none of these checks touch IndexedDB/localStorage progress
+    await saveStudentState({
+      studentName: 'Rotation Test Student',
+      activeRoute: 'home',
+    } as unknown as StudentState);
+
+    // Attack A: Attacker replaces BOTH stored lease AND stored public JWK in localStorage with new kid
+    const attackerLeaseNewKid = await attackerNewKid.sign(
+      baseClaims as unknown as Record<string, unknown>,
+      'cb-offline-lease+jwt'
+    );
+    memStorage.set('cb_ceh_offline_lease_token_v2', attackerLeaseNewKid);
+    memStorage.set('cb_ceh_offline_lease_pubjwk_v2', JSON.stringify(attackerNewKid.pubJwk));
+
+    const attackARes = await probeEthicalSession(
+      async () => {
+        throw new TypeError('Offline');
+      },
+      { trustedPublicKeys: [trustedOld.pubJwk, trustedNew.pubJwk] }
+    );
+    expect(attackARes.authorized).toBe(false);
+    expect(attackARes.mode).toBe('offline_lease_expired');
+    expect(attackARes.reason).toBe('unknown_kid');
+
+    // Attack B: Attacker replaces BOTH stored lease AND stored public JWK reusing a trusted kid!
+    const attackerLeaseSameKid = await attackerSameKid.sign(
+      baseClaims as unknown as Record<string, unknown>,
+      'cb-offline-lease+jwt'
+    );
+    memStorage.set('cb_ceh_offline_lease_token_v2', attackerLeaseSameKid);
+    memStorage.set('cb_ceh_offline_lease_pubjwk_v2', JSON.stringify(attackerSameKid.pubJwk));
+
+    const attackBRes = await probeEthicalSession(
+      async () => {
+        throw new TypeError('Offline');
+      },
+      { trustedPublicKeys: [trustedOld.pubJwk, trustedNew.pubJwk] }
+    );
+    expect(attackBRes.authorized).toBe(false);
+    expect(attackBRes.mode).toBe('offline_lease_expired');
+    expect(attackBRes.reason).toBe('invalid_signature');
+
+    // Attack C: No build-pinned trusted keys configured -> FAILS CLOSED (never trusts localStorage JWK!)
+    const failClosedRes = await probeEthicalSession(
+      async () => {
+        throw new TypeError('Offline');
+      },
+      { trustedPublicKeys: [] }
+    );
+    expect(failClosedRes.authorized).toBe(false);
+    expect(failClosedRes.mode).toBe('offline_lease_expired');
+    expect(failClosedRes.reason).toBe('missing_trusted_public_keys');
+
+    // Controlled key rotation: parse build-pinned VITE_OFFLINE_LEASE_PUBLIC_JWKS with both v1 and v2
+    const rotatedKeyset = parseTrustedOfflineLeasePublicKeys({
+      VITE_OFFLINE_LEASE_PUBLIC_JWKS: JSON.stringify([trustedOld.pubJwk, trustedNew.pubJwk]),
+      VITE_OFFLINE_LEASE_ALLOWED_KIDS: 'cb-ceh-lease-2026-v1,cb-ceh-lease-2026-v2',
+    });
+    expect(rotatedKeyset).toHaveLength(2);
+
+    const oldValidLease = await trustedOld.sign(
+      baseClaims as unknown as Record<string, unknown>,
+      'cb-offline-lease+jwt'
+    );
+    const newValidLease = await trustedNew.sign(
+      baseClaims as unknown as Record<string, unknown>,
+      'cb-offline-lease+jwt'
+    );
+
+    const v1Verify = await verifyOfflineLeaseToken(oldValidLease, rotatedKeyset);
+    expect(v1Verify.valid).toBe(true);
+    const v2Verify = await verifyOfflineLeaseToken(newValidLease, rotatedKeyset);
+    expect(v2Verify.valid).toBe(true);
+
+    // After rotation completes and v1 is removed from ALLOWED_KIDS -> v1 is rejected, v2 still passes
+    const postRotationKeyset = parseTrustedOfflineLeasePublicKeys({
+      VITE_OFFLINE_LEASE_PUBLIC_JWKS: JSON.stringify([trustedOld.pubJwk, trustedNew.pubJwk]),
+      VITE_OFFLINE_LEASE_ALLOWED_KIDS: 'cb-ceh-lease-2026-v2',
+    });
+    expect(postRotationKeyset).toHaveLength(1);
+    expect((await verifyOfflineLeaseToken(oldValidLease, postRotationKeyset)).reason).toBe('unknown_kid');
+    expect((await verifyOfflineLeaseToken(newValidLease, postRotationKeyset)).valid).toBe(true);
+
+    // Server /api/auth/lease-key exposes active + overlap previous public JWKs (never private `d`)
+    const rotEnv: EthicalPagesEnv = {
+      ...env,
+      OFFLINE_LEASE_SIGNING_PRIVATE_JWK: JSON.stringify(trustedNew.privJwk),
+      OFFLINE_LEASE_PREVIOUS_PUBLIC_JWKS: JSON.stringify([trustedOld.pubJwk]),
+    };
+    clearEthicalJwksCache();
+    const rotKeyRes = await handleLeasePublicKey(rotEnv);
+    const rotKeyJson = (await rotKeyRes.json()) as { keys: Array<Record<string, unknown>> };
+    expect(rotKeyJson.keys.map((k) => k.kid)).toEqual(['cb-ceh-lease-2026-v2', 'cb-ceh-lease-2026-v1']);
+    expect(rotKeyJson.keys.every((k) => k.d === undefined)).toBe(true);
+
+    // Confirm existing student progress was NEVER deleted
+    const preserved = await loadStudentState();
+    expect((preserved.state as unknown as { studentName: string })?.studentName).toBe('Rotation Test Student');
   });
 });

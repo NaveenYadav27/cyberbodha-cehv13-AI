@@ -30,6 +30,8 @@ export interface EthicalPagesEnv {
   AUTH_SERVICE_KEY?: string;
   /** ECDSA P-256 private JWK used exclusively server-side to sign offline leases */
   OFFLINE_LEASE_SIGNING_PRIVATE_JWK?: string;
+  /** Optional JSON array of previously rotated ES256 public JWKs kept during key rotation overlap */
+  OFFLINE_LEASE_PREVIOUS_PUBLIC_JWKS?: string;
   /** Optional max offline lease duration in hours (default 24, max 72) */
   OFFLINE_LEASE_MAX_HOURS?: string;
   /** Optional Cloudflare KV namespace for online student progress sync */
@@ -558,6 +560,64 @@ export async function loadOfflineLeaseSigningKey(env: EthicalPagesEnv): Promise<
 
   cachedLeaseKey = { raw, kid, privateKey, publicJwk };
   return { kid, privateKey, publicJwk };
+}
+
+/**
+ * Returns the server's active public ES256 JWK plus any configured rotation-overlap
+ * previous public JWKs (strictly stripping/rejecting private `d` parameters).
+ */
+export async function loadTrustedOfflineLeasePublicKeys(
+  env: EthicalPagesEnv
+): Promise<PublicEcJwk[]> {
+  const keys: PublicEcJwk[] = [];
+  const seenKids = new Set<string>();
+
+  const active = await loadOfflineLeaseSigningKey(env);
+  if (active) {
+    keys.push(active.publicJwk);
+    seenKids.add(active.publicJwk.kid);
+  }
+
+  const prevRaw = env.OFFLINE_LEASE_PREVIOUS_PUBLIC_JWKS?.trim();
+  if (prevRaw) {
+    try {
+      const parsed = JSON.parse(prevRaw) as unknown;
+      const list = Array.isArray(parsed)
+        ? parsed
+        : parsed && typeof parsed === 'object' && Array.isArray((parsed as { keys?: unknown[] }).keys)
+          ? (parsed as { keys: unknown[] }).keys
+          : [];
+      for (const item of list) {
+        if (!item || typeof item !== 'object') continue;
+        const obj = item as Record<string, unknown>;
+        if ('d' in obj && obj.d !== undefined) continue;
+        if (
+          obj.kty === 'EC' &&
+          obj.crv === 'P-256' &&
+          typeof obj.x === 'string' &&
+          typeof obj.y === 'string' &&
+          typeof obj.kid === 'string' &&
+          obj.kid.length > 0 &&
+          !seenKids.has(obj.kid)
+        ) {
+          seenKids.add(obj.kid);
+          keys.push({
+            kty: 'EC',
+            crv: 'P-256',
+            x: obj.x,
+            y: obj.y,
+            kid: obj.kid,
+            alg: 'ES256',
+            use: 'sig',
+          });
+        }
+      }
+    } catch {
+      // Ignore malformed overlap config; active key remains valid
+    }
+  }
+
+  return keys;
 }
 
 /**

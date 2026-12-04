@@ -1,22 +1,20 @@
 /**
- * CyberBodha Ethical Academy — Online Auth Status, Asymmetric ES256 Offline Lease
- * Verification, and Progress Synchronization Client.
+ * CyberBodha Ethical Academy — Online Auth Status, Build-Pinned ES256 Offline Lease
+ * Verification (with Controlled Key Rotation), and Progress Synchronization Client.
  *
- * Clearly distinguishes all 5 operational states:
- * 1. standalone_offline     — Single-file classroom build (`file://` or unconfigured local dev)
- * 2. online_authorized      — Verified online via Cloudflare Edge + auth.cyberbodha.com
- * 3. offline_leased         — Disconnected with cryptographically verified ES256 offline lease
- * 4. offline_lease_expired  — Disconnected with expired, tampered, wrong-course, or invalid lease
- * 5. online_denied          — Online check returned unauthenticated / expired / revoked / not_enrolled
- *
- * Security notes:
+ * Security invariants:
  * - Offline leases are signed server-side using ES256 (ECDSA P-256 + SHA-256) with
  *   `OFFLINE_LEASE_SIGNING_PRIVATE_JWK`. The private key NEVER reaches the browser.
- * - The client verifies signature, `aud`, `sub`, `course_slugs` (exact `ceh-v13-ai-ethical-hacking`),
- *   `iat`, `exp`, `enrollment_exp`, and `entitlement_version` via Web Crypto before trusting
- *   any stored offline lease.
- * - Immediate server-side revocation is impossible while a browser is completely disconnected
- *   from the network; revocation is enforced immediately on the next online request or sync.
+ * - TRUST ANCHOR: The client NEVER trusts a public JWK read from `localStorage`.
+ *   Offline leases are verified EXCLUSIVELY against build-pinned trusted ES256 public keys
+ *   (`VITE_OFFLINE_LEASE_PUBLIC_JWKS` / `VITE_OFFLINE_LEASE_PUBLIC_JWK`, optionally filtered
+ *   by `VITE_OFFLINE_LEASE_ALLOWED_KIDS` for controlled key rotation).
+ * - If an attacker replaces both the stored lease and any localStorage key entries with
+ *   attacker-generated values, offline verification FAILS CLOSED.
+ * - If no trusted public keyset is configured in the build, offline lease verification
+ *   FAILS CLOSED (`missing_trusted_public_keys`).
+ * - Immediate server-side revocation is impossible while a browser is fully disconnected;
+ *   revocation is enforced immediately on the next online request or sync.
  */
 
 export const CEHV13_REQUIRED_COURSE = 'ceh-v13-ai-ethical-hacking' as const;
@@ -53,8 +51,9 @@ export interface OfflineLeaseClaims {
 
 export type OfflineLeaseRejectReason =
   | 'no_lease'
-  | 'missing_public_key'
+  | 'missing_trusted_public_keys'
   | 'invalid_public_key'
+  | 'unknown_kid'
   | 'malformed_lease'
   | 'invalid_header'
   | 'invalid_signature'
@@ -67,7 +66,7 @@ export type OfflineLeaseRejectReason =
   | 'invalid_entitlement_version';
 
 export type OfflineLeaseVerificationResult =
-  | { valid: true; reason: 'valid_lease'; claims: OfflineLeaseClaims }
+  | { valid: true; reason: 'valid_lease'; claims: OfflineLeaseClaims; kid: string }
   | { valid: false; reason: OfflineLeaseRejectReason; claims?: OfflineLeaseClaims };
 
 export interface EthicalSessionInfo {
@@ -85,8 +84,19 @@ export interface EthicalSessionInfo {
   lease: OfflineLeaseClaims | null;
 }
 
+export interface ProbeEthicalSessionOptions {
+  /**
+   * Optional explicit trusted ES256 public keyset (e.g. for deterministic unit tests).
+   * In production browser builds, omit this so the build-pinned `VITE_OFFLINE_LEASE_PUBLIC_JWKS`
+   * / `VITE_OFFLINE_LEASE_PUBLIC_JWK` trust anchor is used exclusively.
+   * NEVER populate this from localStorage.
+   */
+  trustedPublicKeys?: PublicEcJwk[];
+}
+
 const LEASE_TOKEN_STORAGE_KEY = 'cb_ceh_offline_lease_token_v2';
-const LEASE_PUBJWK_STORAGE_KEY = 'cb_ceh_offline_lease_pubjwk_v2';
+// Legacy untrusted keys actively scrubbed so attacker-written entries are never retained or read
+const LEGACY_UNTRUSTED_PUBJWK_KEY = 'cb_ceh_offline_lease_pubjwk_v2';
 const LEGACY_HMAC_LEASE_KEY = 'cyberbodha_cehv13_offline_lease_v1';
 
 function base64UrlDecode(input: string): Uint8Array<ArrayBuffer> {
@@ -128,15 +138,69 @@ export function sanitizePublicEcJwk(raw: unknown): PublicEcJwk | null {
   };
 }
 
-export function getPinnedOfflineLeasePublicJwk(): PublicEcJwk | null {
-  const raw = (import.meta as unknown as { env?: Record<string, string | undefined> }).env
-    ?.VITE_OFFLINE_LEASE_PUBLIC_JWK;
-  if (!raw || !raw.trim()) return null;
-  try {
-    return sanitizePublicEcJwk(JSON.parse(raw));
-  } catch {
-    return null;
+/**
+ * Parses the build-pinned trusted ES256 public keyset from compile-time Vite env vars.
+ * Supports controlled key rotation via `VITE_OFFLINE_LEASE_PUBLIC_JWKS` (JSON array or
+ * `{ keys: [...] }` JWKS) and optional `VITE_OFFLINE_LEASE_ALLOWED_KIDS` CSV allowlist.
+ * NEVER reads keys from `localStorage`.
+ */
+export function parseTrustedOfflineLeasePublicKeys(env?: Record<string, string | undefined>): PublicEcJwk[] {
+  const sourceEnv =
+    env ?? (import.meta as unknown as { env?: Record<string, string | undefined> }).env ?? {};
+  const allowedKidsRaw = sourceEnv.VITE_OFFLINE_LEASE_ALLOWED_KIDS?.trim();
+  const allowedKids = allowedKidsRaw
+    ? new Set(
+        allowedKidsRaw
+          .split(',')
+          .map((s) => s.trim())
+          .filter(Boolean)
+      )
+    : null;
+
+  const candidates: unknown[] = [];
+
+  const multiRaw = sourceEnv.VITE_OFFLINE_LEASE_PUBLIC_JWKS?.trim();
+  if (multiRaw) {
+    try {
+      const parsed = JSON.parse(multiRaw) as unknown;
+      if (Array.isArray(parsed)) {
+        candidates.push(...parsed);
+      } else if (
+        parsed &&
+        typeof parsed === 'object' &&
+        Array.isArray((parsed as { keys?: unknown[] }).keys)
+      ) {
+        candidates.push(...(parsed as { keys: unknown[] }).keys);
+      }
+    } catch {
+      // Ignore malformed build var; fail closed if no valid trusted keys remain
+    }
   }
+
+  const singleRaw = sourceEnv.VITE_OFFLINE_LEASE_PUBLIC_JWK?.trim();
+  if (singleRaw) {
+    try {
+      candidates.push(JSON.parse(singleRaw));
+    } catch {
+      // Ignore malformed build var
+    }
+  }
+
+  const out: PublicEcJwk[] = [];
+  const seenKids = new Set<string>();
+  for (const item of candidates) {
+    const clean = sanitizePublicEcJwk(item);
+    if (!clean) continue;
+    if (allowedKids && !allowedKids.has(clean.kid)) continue;
+    if (seenKids.has(clean.kid)) continue;
+    seenKids.add(clean.kid);
+    out.push(clean);
+  }
+  return out;
+}
+
+export function getPinnedOfflineLeasePublicKeys(): PublicEcJwk[] {
+  return parseTrustedOfflineLeasePublicKeys();
 }
 
 export function isStandaloneOfflineRuntime(): boolean {
@@ -145,70 +209,82 @@ export function isStandaloneOfflineRuntime(): boolean {
   return Boolean((window as unknown as Record<string, unknown>).__CYBERBODHA_STANDALONE__);
 }
 
-export function loadStoredOfflineLeaseBundle(): {
-  token: string | null;
-  publicJwk: PublicEcJwk | null;
-} {
+/**
+ * Loads ONLY the stored offline lease token from localStorage.
+ * Public verification keys are NEVER loaded from localStorage.
+ */
+export function loadStoredOfflineLeaseToken(): string | null {
   try {
     const token = localStorage.getItem(LEASE_TOKEN_STORAGE_KEY);
-    const rawJwk = localStorage.getItem(LEASE_PUBJWK_STORAGE_KEY);
-    const storedJwk = rawJwk ? sanitizePublicEcJwk(JSON.parse(rawJwk)) : null;
-    // Build-pinned public JWK always takes precedence over localStorage when configured
-    const pinnedJwk = getPinnedOfflineLeasePublicJwk();
-    return {
-      token: token && token.trim().length > 0 ? token.trim() : null,
-      publicJwk: pinnedJwk ?? storedJwk,
-    };
+    return token && token.trim().length > 0 ? token.trim() : null;
   } catch {
-    return { token: null, publicJwk: getPinnedOfflineLeasePublicJwk() };
+    return null;
   }
 }
 
-export function saveStoredOfflineLeaseBundle(
-  token: string | null,
-  publicJwk: PublicEcJwk | null
-): void {
+/**
+ * Persists ONLY the signed offline lease token (never a public key) and scrubs any
+ * legacy untrusted localStorage key entries. Does NOT touch IndexedDB or student progress.
+ */
+export function saveStoredOfflineLeaseToken(token: string | null): void {
   try {
     localStorage.removeItem(LEGACY_HMAC_LEASE_KEY);
-    if (token) {
-      localStorage.setItem(LEASE_TOKEN_STORAGE_KEY, token);
-      const cleanJwk = sanitizePublicEcJwk(publicJwk);
-      if (cleanJwk) {
-        localStorage.setItem(LEASE_PUBJWK_STORAGE_KEY, JSON.stringify(cleanJwk));
-      }
+    localStorage.removeItem(LEGACY_UNTRUSTED_PUBJWK_KEY);
+    if (token && token.trim().length > 0) {
+      localStorage.setItem(LEASE_TOKEN_STORAGE_KEY, token.trim());
     } else {
       localStorage.removeItem(LEASE_TOKEN_STORAGE_KEY);
-      localStorage.removeItem(LEASE_PUBJWK_STORAGE_KEY);
     }
   } catch {
     // Ignore storage quota errors
   }
 }
 
-export function clearStoredOfflineLeaseBundle(): void {
-  saveStoredOfflineLeaseBundle(null, null);
+export function clearStoredOfflineLeaseToken(): void {
+  saveStoredOfflineLeaseToken(null);
 }
 
 /**
- * Cryptographically verifies an ES256 signed offline lease token using Web Crypto.
- * Rejects forged, modified, malformed, wrong-course, wrong-audience, future-iat,
- * expired-lease, expired-enrollment, or invalid-version leases.
+ * Cryptographically verifies an ES256 signed offline lease token exclusively against
+ * a trusted public keyset (supporting controlled key rotation via `kid`).
+ *
+ * Rejects:
+ * - missing/empty trusted keyset (`missing_trusted_public_keys`)
+ * - invalid or private-key-bearing JWKs (`invalid_public_key`)
+ * - unknown/untrusted `kid` (`unknown_kid`)
+ * - forged signatures or modified payload/expiry/courses (`invalid_signature`)
+ * - wrong course, wrong audience, malformed tokens, expired lease, expired enrollment,
+ *   future `iat`, or invalid `entitlement_version`.
  */
 export async function verifyOfflineLeaseToken(
   token: string | null | undefined,
-  publicJwk: PublicEcJwk | null | undefined,
+  trustedPublicKeys: PublicEcJwk | PublicEcJwk[] | null | undefined,
   requiredCourse: string = CEHV13_REQUIRED_COURSE,
   nowMs: number = Date.now()
 ): Promise<OfflineLeaseVerificationResult> {
   if (!token || typeof token !== 'string' || token.trim().length === 0) {
     return { valid: false, reason: 'no_lease' };
   }
-  if (!publicJwk) {
-    return { valid: false, reason: 'missing_public_key' };
+
+  const rawKeyList = Array.isArray(trustedPublicKeys)
+    ? trustedPublicKeys
+    : trustedPublicKeys
+      ? [trustedPublicKeys]
+      : [];
+
+  if (rawKeyList.length === 0) {
+    return { valid: false, reason: 'missing_trusted_public_keys' };
   }
-  const cleanJwk = sanitizePublicEcJwk(publicJwk);
-  if (!cleanJwk) {
-    return { valid: false, reason: 'invalid_public_key' };
+
+  const trustedByKid = new Map<string, PublicEcJwk>();
+  for (const rawKey of rawKeyList) {
+    const clean = sanitizePublicEcJwk(rawKey);
+    if (!clean) {
+      return { valid: false, reason: 'invalid_public_key' };
+    }
+    if (!trustedByKid.has(clean.kid)) {
+      trustedByKid.set(clean.kid, clean);
+    }
   }
 
   const parts = token.trim().split('.');
@@ -238,16 +314,21 @@ export async function verifyOfflineLeaseToken(
   if (
     header.alg !== 'ES256' ||
     header.typ !== 'cb-offline-lease+jwt' ||
-    !header.kid ||
-    header.kid !== cleanJwk.kid
+    typeof header.kid !== 'string' ||
+    header.kid.length === 0
   ) {
     return { valid: false, reason: 'invalid_header' };
+  }
+
+  const trustedJwk = trustedByKid.get(header.kid);
+  if (!trustedJwk) {
+    return { valid: false, reason: 'unknown_kid' };
   }
 
   try {
     const verifyKey = await crypto.subtle.importKey(
       'jwk',
-      cleanJwk,
+      trustedJwk,
       { name: 'ECDSA', namedCurve: 'P-256' },
       false,
       ['verify']
@@ -328,10 +409,13 @@ export async function verifyOfflineLeaseToken(
     return { valid: false, reason: 'lease_expired', claims };
   }
 
-  return { valid: true, reason: 'valid_lease', claims };
+  return { valid: true, reason: 'valid_lease', claims, kid: trustedJwk.kid };
 }
 
-export async function probeEthicalSession(fetcher: typeof fetch = fetch): Promise<EthicalSessionInfo> {
+export async function probeEthicalSession(
+  fetcher: typeof fetch = fetch,
+  options?: ProbeEthicalSessionOptions
+): Promise<EthicalSessionInfo> {
   if (isStandaloneOfflineRuntime()) {
     return {
       mode: 'standalone_offline',
@@ -343,6 +427,10 @@ export async function probeEthicalSession(fetcher: typeof fetch = fetch): Promis
       lease: null,
     };
   }
+
+  // Trusted ES256 public keys come EXCLUSIVELY from the build-pinned trust anchor
+  // (or explicit test option) — NEVER from localStorage.
+  const trustedKeys = options?.trustedPublicKeys ?? getPinnedOfflineLeasePublicKeys();
 
   try {
     const res = await fetcher('/api/auth/session', {
@@ -361,7 +449,6 @@ export async function probeEthicalSession(fetcher: typeof fetch = fetch): Promis
       reason?: string;
       user?: EthicalSessionInfo['user'];
       offlineLeaseToken?: string | null;
-      offlineLeasePublicJwk?: PublicEcJwk | null;
       offlineLease?: OfflineLeaseClaims | null;
     };
 
@@ -378,23 +465,21 @@ export async function probeEthicalSession(fetcher: typeof fetch = fetch): Promis
     }
 
     if (data.authenticated && data.authorized) {
-      const effectivePubJwk =
-        getPinnedOfflineLeasePublicJwk() ?? sanitizePublicEcJwk(data.offlineLeasePublicJwk);
       let verifiedClaims: OfflineLeaseClaims | null = null;
-      if (data.offlineLeaseToken && effectivePubJwk) {
+      if (data.offlineLeaseToken && trustedKeys.length > 0) {
         const verified = await verifyOfflineLeaseToken(
           data.offlineLeaseToken,
-          effectivePubJwk,
+          trustedKeys,
           CEHV13_REQUIRED_COURSE
         );
         if (verified.valid) {
           verifiedClaims = verified.claims;
-          saveStoredOfflineLeaseBundle(data.offlineLeaseToken, effectivePubJwk);
+          saveStoredOfflineLeaseToken(data.offlineLeaseToken);
         } else {
-          clearStoredOfflineLeaseBundle();
+          clearStoredOfflineLeaseToken();
         }
       } else {
-        clearStoredOfflineLeaseBundle();
+        clearStoredOfflineLeaseToken();
       }
 
       return {
@@ -409,8 +494,8 @@ export async function probeEthicalSession(fetcher: typeof fetch = fetch): Promis
     }
 
     // Online denial (revoked / expired / not_enrolled / unauthenticated):
-    // immediately clear any cached offline lease
-    clearStoredOfflineLeaseBundle();
+    // immediately purge cached offline lease token (never touches IndexedDB student progress)
+    clearStoredOfflineLeaseToken();
     return {
       mode: 'online_denied',
       onlineProtectedMode: true,
@@ -421,9 +506,9 @@ export async function probeEthicalSession(fetcher: typeof fetch = fetch): Promis
       lease: null,
     };
   } catch {
-    // Network unreachable: cryptographically verify previously issued ES256 offline lease
-    const stored = loadStoredOfflineLeaseBundle();
-    if (!stored.token) {
+    // Network unreachable: verify stored offline lease token strictly against build-pinned trusted keys
+    const storedToken = loadStoredOfflineLeaseToken();
+    if (!storedToken) {
       return {
         mode: 'standalone_offline',
         onlineProtectedMode: false,
@@ -436,8 +521,8 @@ export async function probeEthicalSession(fetcher: typeof fetch = fetch): Promis
     }
 
     const check = await verifyOfflineLeaseToken(
-      stored.token,
-      stored.publicJwk,
+      storedToken,
+      trustedKeys,
       CEHV13_REQUIRED_COURSE
     );
     if (check.valid) {

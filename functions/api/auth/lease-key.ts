@@ -1,12 +1,13 @@
-import { loadOfflineLeaseSigningKey, type EthicalPagesEnv } from '../../_lib/auth.ts';
+import { loadTrustedOfflineLeasePublicKeys, type EthicalPagesEnv } from '../../_lib/auth.ts';
 
 /**
- * Exposes ONLY the public ES256 JWK (never the private `d` parameter) so the
- * offline-first browser client can cryptographically verify signed offline leases.
+ * Exposes ONLY trusted public ES256 JWKs (active key + optional rotation-overlap keys,
+ * never the private `d` parameter). Clients pin trusted keys in their build and use
+ * controlled `kid` rotation rather than trusting arbitrary localStorage keys.
  */
 export async function handleLeasePublicKey(env: EthicalPagesEnv): Promise<Response> {
-  const bundle = await loadOfflineLeaseSigningKey(env);
-  if (!bundle) {
+  const keys = await loadTrustedOfflineLeasePublicKeys(env);
+  if (keys.length === 0) {
     return new Response(JSON.stringify({ keys: [] }), {
       status: 200,
       headers: {
@@ -16,7 +17,7 @@ export async function handleLeasePublicKey(env: EthicalPagesEnv): Promise<Respon
     });
   }
 
-  return new Response(JSON.stringify({ keys: [bundle.publicJwk] }), {
+  return new Response(JSON.stringify({ keys }), {
     status: 200,
     headers: {
       'content-type': 'application/json; charset=utf-8',

@@ -36,9 +36,11 @@ flowchart TD
 | `AUTH_SESSION_SECRET` | Pages Secret | Secret | 32+ byte random secret for AES-256-GCM host-only cookies |
 | `AUTH_SERVICE_KEY` | Pages Secret | Secret | Service key matching `SERVICE_API_KEYS` (`ethicalacademy:<key>`) in `cyberbodha-auth` |
 | `OFFLINE_LEASE_SIGNING_PRIVATE_JWK` | Pages Secret | Secret | Server-only ECDSA P-256 private JWK (`npm run keygen:lease`) for signing ES256 offline leases |
+| `OFFLINE_LEASE_PREVIOUS_PUBLIC_JWKS` | Pages Runtime | Optional Plain Var | JSON array of rotated-overlap public ES256 JWKs served by `/api/auth/lease-key` during key rotation |
 | `OFFLINE_LEASE_MAX_HOURS` | Pages Runtime | Plain Var | Optional max offline lease window in hours (default `24`, capped at `72`) |
 | `ETHICAL_PROGRESS_KV` | Pages Binding | Optional KV | Free-tier Cloudflare KV namespace for online progress sync |
-| `VITE_OFFLINE_LEASE_PUBLIC_JWK` | Build Var (Recommended) | Public | Build-pinned ECDSA P-256 public JWK matching `OFFLINE_LEASE_SIGNING_PRIVATE_JWK` (never contains `d`) |
+| `VITE_OFFLINE_LEASE_PUBLIC_JWKS` | Build Var (Required for Offline Leases) | Public | Build-pinned JSON array of trusted ES256 public JWKs (supports rotation; never contains `d`; client never trusts `localStorage` keys) |
+| `VITE_OFFLINE_LEASE_ALLOWED_KIDS` | Build Var (Optional) | Public | Comma-separated allowlist of active `kid` values for controlled key rotation |
 | `VITE_CYBERBODHA_HOME_URL` | Build Var (Optional) | Public | Override `https://cyberbodha.com` in preview environments |
 | `VITE_SOC_ACADEMY_URL` | Build Var (Optional) | Public | Override `https://socacademy.cyberbodha.com` in preview environments |
 

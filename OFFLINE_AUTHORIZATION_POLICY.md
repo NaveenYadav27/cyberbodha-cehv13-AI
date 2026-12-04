@@ -30,14 +30,20 @@ Previously, an HMAC-signed lease could not be verified offline by the browser wi
     - `exp`: `min(iat + OFFLINE_LEASE_MAX_HOURS * 3600, enrollment_exp)`
     - `enrollment_exp`: Enrollment expiration Unix timestamp (seconds) or `null` if non-expiring
     - `entitlement_version`: Positive integer entitlement version from `auth.cyberbodha.com`
-- **Public key distribution:**
-  - Served publicly (with private `d` stripped) at `GET /api/auth/lease-key` and included in `/api/auth/session`.
-  - For maximum tamper resistance against localStorage public-key substitution, deployments should also pin the public JWK at build time via `VITE_OFFLINE_LEASE_PUBLIC_JWK`. When set, `src/lib/ecosystemAuth.ts` always prefers the build-pinned public JWK over any cached JWK in `localStorage`.
+- **Trusted Public Key Pinning & Controlled Key Rotation (NEVER trust `localStorage` public keys):**
+  - The offline client **never** trusts a public JWK read from `localStorage`. Only the signed lease token is persisted in `localStorage` (`cb_ceh_offline_lease_token_v2`), and legacy untrusted key slots (`cb_ceh_offline_lease_pubjwk_v2`, `cyberbodha_cehv13_offline_lease_v1`) are actively scrubbed.
+  - Deployments pin trusted ES256 public JWKs into the frontend build via `VITE_OFFLINE_LEASE_PUBLIC_JWKS` (JSON array supporting multiple active/overlap `kid`s) or `VITE_OFFLINE_LEASE_PUBLIC_JWK`, optionally constrained by `VITE_OFFLINE_LEASE_ALLOWED_KIDS`.
+  - If no trusted public key is pinned in the build, offline lease verification **fails closed** (`missing_trusted_public_keys`).
+  - **Controlled zero-downtime key rotation:**
+    1. Generate a new ES256 keypair via `npm run keygen:lease`.
+    2. Add the new public JWK alongside the current public JWK in `VITE_OFFLINE_LEASE_PUBLIC_JWKS` (and keep the old public JWK in `OFFLINE_LEASE_PREVIOUS_PUBLIC_JWKS` for `/api/auth/lease-key`) and redeploy.
+    3. Update Cloudflare Pages Secret `OFFLINE_LEASE_SIGNING_PRIVATE_JWK` to the new private key.
+    4. After `OFFLINE_LEASE_MAX_HOURS` (e.g., 24h), remove the retired `kid` from `VITE_OFFLINE_LEASE_PUBLIC_JWKS` (or exclude it via `VITE_OFFLINE_LEASE_ALLOWED_KIDS`) and redeploy.
 - **Client-side Web Crypto verification (`src/lib/ecosystemAuth.ts` → `verifyOfflineLeaseToken`):**
-  - Rejects any public JWK containing private key material (`d`).
-  - Verifies 3-segment JWS structure, `alg === 'ES256'`, `typ === 'cb-offline-lease+jwt'`, `kid === publicJwk.kid`, and ECDSA P-256 SHA-256 signature.
+  - Rejects empty trusted keyset (`missing_trusted_public_keys`), any JWK containing private key material (`d`), and any lease whose `header.kid` is not in the pinned trusted keyset (`unknown_kid`).
+  - Verifies 3-segment JWS structure, `alg === 'ES256'`, `typ === 'cb-offline-lease+jwt'`, and ECDSA P-256 SHA-256 signature against the matched trusted `kid`.
   - Verifies `aud === 'cyberbodha-cehv13-offline'`, non-empty `sub`, `course_slugs.includes('ceh-v13-ai-ethical-hacking')`, positive integer `entitlement_version`, `iat <= now + 60`, `exp >= iat`, `exp > now`, `enrollment_exp === null || (enrollment_exp > now && exp <= enrollment_exp)`.
-  - Rejects forged, modified (e.g., altered `exp` or `course_slugs`), malformed, wrong-course, and expired leases.
+  - Rejects forged, modified, malformed, wrong-course, unknown-key, attacker-substituted, and expired leases.
 
 ---
 
