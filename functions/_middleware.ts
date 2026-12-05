@@ -43,13 +43,36 @@ export async function handleEthicalEdgeMiddleware(
   }
 
   const cfg = resolveEthicalAuthConfig(env);
-
-  // If OIDC env vars are not configured (e.g., local static dev preview), pass through cleanly
-  if (!cfg.configured) {
-    return next();
-  }
-
   const isApiRequest = path.startsWith('/api/');
+
+  // FAIL CLOSED when OIDC configuration is missing in preview/production.
+  // Standalone file:// classroom builds do not execute Cloudflare Pages Functions.
+  if (!cfg.configured) {
+    const isLocalhost = url.hostname === 'localhost' || url.hostname === '127.0.0.1';
+    if (isLocalhost && env.ALLOW_UNCONFIGURED_LOCAL_DEV === 'true') {
+      return next();
+    }
+    const headers = new Headers({
+      'cache-control': 'no-store',
+      'x-content-type-options': 'nosniff',
+    });
+    if (isApiRequest) {
+      headers.set('content-type', 'application/json; charset=utf-8');
+      return new Response(
+        JSON.stringify({
+          error: 'auth_not_configured',
+          message:
+            'CyberBodha Ethical Academy OIDC identity configuration is missing. Access fails closed.',
+        }),
+        { status: 503, headers }
+      );
+    }
+    headers.set('content-type', 'text/html; charset=utf-8');
+    return new Response(
+      '<!doctype html><html><head><meta charset="utf-8"><title>Identity Configuration Required</title></head><body style="font-family:system-ui;background:#020617;color:#f8fafc;padding:3rem;max-width:640px;margin:auto"><h1>Ethical Academy Unavailable (503)</h1><p>CyberBodha OIDC identity configuration is missing on this deployment. Protected content is withheld (fail-closed).</p></body></html>',
+      { status: 503, headers }
+    );
+  }
   const { session, refreshedCookie, clearedCookie } = await resolveEthicalSession(request, env, fetcher);
 
   if (!session) {

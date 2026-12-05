@@ -14,19 +14,39 @@ export async function handleEthicalSessionStatus(
 ): Promise<Response> {
   const cfg = resolveEthicalAuthConfig(env);
   if (!cfg.configured) {
+    const reqUrl = new URL(request.url);
+    const isLocalOptIn =
+      (reqUrl.hostname === 'localhost' || reqUrl.hostname === '127.0.0.1') &&
+      env.ALLOW_UNCONFIGURED_LOCAL_DEV === 'true';
+    if (isLocalOptIn) {
+      return new Response(
+        JSON.stringify({
+          onlineProtectedMode: false,
+          authenticated: false,
+          authorized: true,
+          requiredCourse: CEHV13_REQUIRED_COURSE,
+          reason: 'unconfigured_local_dev',
+          user: null,
+          offlineLeaseToken: null,
+          offlineLeasePublicJwk: null,
+          offlineLease: null,
+        }),
+        { status: 200, headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' } }
+      );
+    }
     return new Response(
       JSON.stringify({
-        onlineProtectedMode: false,
+        onlineProtectedMode: true,
         authenticated: false,
-        authorized: true,
+        authorized: false,
         requiredCourse: CEHV13_REQUIRED_COURSE,
-        reason: 'standalone_or_unconfigured',
+        reason: 'auth_not_configured',
         user: null,
         offlineLeaseToken: null,
         offlineLeasePublicJwk: null,
         offlineLease: null,
       }),
-      { status: 200, headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' } }
+      { status: 503, headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' } }
     );
   }
 

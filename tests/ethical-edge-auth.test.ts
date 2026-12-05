@@ -902,4 +902,34 @@ describe('Ethical Academy (CEH v13 AI) — Edge OIDC, Course Isolation, ES256 Of
     const preserved = await loadStudentState();
     expect((preserved.state as unknown as { studentName: string })?.studentName).toBe('Rotation Test Student');
   });
+
+  it('6. Fails closed with HTTP 503 when OIDC identity configuration is missing on preview/production hosts', async () => {
+    const emptyEnv: EthicalPagesEnv = {};
+    let nextCalled = false;
+    const next = async () => {
+      nextCalled = true;
+      return new Response('SHOULD_NOT_SERVE', { status: 200 });
+    };
+
+    const htmlRes = await handleEthicalEdgeMiddleware(
+      { request: new Request('https://ethicalacademy.cyberbodha.com/'), env: emptyEnv, next }
+    );
+    expect(htmlRes.status).toBe(503);
+    expect(nextCalled).toBe(false);
+
+    const apiRes = await handleEthicalEdgeMiddleware(
+      { request: new Request('https://ethicalacademy.cyberbodha.com/api/progress'), env: emptyEnv, next }
+    );
+    expect(apiRes.status).toBe(503);
+    expect(nextCalled).toBe(false);
+
+    const sessRes = await handleEthicalSessionStatus(
+      new Request('https://ethicalacademy.cyberbodha.com/api/auth/session'),
+      emptyEnv
+    );
+    expect(sessRes.status).toBe(503);
+    const sessJson = (await sessRes.json()) as { authorized: boolean; reason: string };
+    expect(sessJson.authorized).toBe(false);
+    expect(sessJson.reason).toBe('auth_not_configured');
+  });
 });

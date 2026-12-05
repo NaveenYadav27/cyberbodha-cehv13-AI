@@ -36,6 +36,8 @@ export interface EthicalPagesEnv {
   OFFLINE_LEASE_MAX_HOURS?: string;
   /** Optional Cloudflare KV namespace for online student progress sync */
   ETHICAL_PROGRESS_KV?: EthicalKvLike;
+  /** Explicit opt-in ONLY for localhost dev without OIDC; ignored on non-localhost hosts */
+  ALLOW_UNCONFIGURED_LOCAL_DEV?: string;
 }
 
 export interface SealedEthicalSession {
